@@ -1,0 +1,20 @@
+{
+  "name": "ESS.PublisherSDK.Runtime",
+  "rootNamespace": "ESS.PublisherSDK",
+  "references": [],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [
+    {
+      "name": "com.google.ads.mobile",
+      "expression": "9.0.0",
+      "define": "ESS_ADMOB_ENABLED"
+    }
+  ],
+  "noEngineReferences": false
+}

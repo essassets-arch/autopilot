@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.13.0" />
+    <PackageReference Include="NUnit" Version="4.3.2" />
+    <PackageReference Include="NUnit3TestAdapter" Version="5.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\Runtime\Configuration\MiniJson.cs" Link="Runtime\Configuration\MiniJson.cs" />
+    <Compile Include="..\..\Runtime\Configuration\RemoteConfigModels.cs" Link="Runtime\Configuration\RemoteConfigModels.cs" />
+    <Compile Include="..\..\Runtime\Configuration\RemoteConfigManager.cs" Link="Runtime\Configuration\RemoteConfigManager.cs" />
+    <Compile Include="..\..\Runtime\Security\Ed25519Verifier.cs" Link="Runtime\Security\Ed25519Verifier.cs" />
+    <Compile Include="..\..\Runtime\Security\ConfigIntegrityVerifier.cs" Link="Runtime\Security\ConfigIntegrityVerifier.cs" />
+    <Compile Include="..\..\Runtime\Privacy\ConsentAndPrivacyController.cs" Link="Runtime\Privacy\ConsentAndPrivacyController.cs" />
+    <Compile Include="..\..\Runtime\Advertising\IAdMobAdapter.cs" Link="Runtime\Advertising\IAdMobAdapter.cs" />
+    <Compile Include="..\..\Runtime\Advertising\AdLifecycleController.cs" Link="Runtime\Advertising\AdLifecycleController.cs" />
+    <Compile Include="..\..\Runtime\Advertising\RewardVerifierClient.cs" Link="Runtime\Advertising\RewardVerifierClient.cs" />
+    <Compile Include="..\..\Runtime\Diagnostics\DiagnosticsClient.cs" Link="Runtime\Diagnostics\DiagnosticsClient.cs" />
+    <Compile Include="..\..\Runtime\Core\IEssHttpTransport.cs" Link="Runtime\Core\IEssHttpTransport.cs" />
+    <Compile Include="..\..\Runtime\Core\EssSdkOptions.cs" Link="Runtime\Core\EssSdkOptions.cs" />
+    <Compile Include="..\..\Runtime\Core\EssPublisherSdk.cs" Link="Runtime\Core\EssPublisherSdk.cs" />
+    <Compile Include="..\EssSdkCoreTests.cs" Link="Tests\EssSdkCoreTests.cs" />
+  </ItemGroup>
+
+</Project>

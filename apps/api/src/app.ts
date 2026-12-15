@@ -1,0 +1,159 @@
+import Fastify, { type FastifyInstance } from 'fastify';
+import cookie from '@fastify/cookie';
+import cors from '@fastify/cors';
+import helmet from '@fastify/helmet';
+import sensible from '@fastify/sensible';
+import type { Redis } from 'ioredis';
+import type { PrismaClient } from './generated/prisma/client.js';
+import type { AppEnv } from './config/env.js';
+import { buildLoggerOptions } from './config/logger.js';
+import { checkRedisHealth } from './config/redis.js';
+import { AuthService } from './core/auth/auth.service.js';
+import { buildAuthGuards } from './core/auth/auth.middleware.js';
+import { RateLimitService } from './core/auth/rate-limiter.service.js';
+import { registerAuthRoutes } from './core/auth/auth.routes.js';
+import { CoreGamesService } from './core/games/games.service.js';
+import { registerCoreGamesRoutes } from './core/games/games.routes.js';
+import { registerPublisherOverviewRoutes } from './publisher/overview/overview.routes.js';
+import { registerPublisherGamesRoutes } from './publisher/games/publisher-games.routes.js';
+import { registerPublisherAdminRoutes } from './publisher/audit/audit.routes.js';
+import { GoogleOAuthService, type FetchLike } from './publisher/google-auth/google-oauth.service.js';
+import { registerGoogleAuthRoutes } from './publisher/google-auth/google-auth.routes.js';
+import { AdMobApiClient } from './publisher/admob/admob-api.client.js';
+import { AdMobService } from './publisher/admob/admob.service.js';
+import { registerAdMobRoutes } from './publisher/admob/admob.routes.js';
+import { AdControlsService } from './publisher/ad-controls/ad-controls.service.js';
+import { registerAdControlsRoutes } from './publisher/ad-controls/ad-controls.routes.js';
+import { RemoteConfigService } from './publisher/remote-config/remote-config.service.js';
+import { registerRemoteConfigRoutes } from './publisher/remote-config/remote-config.routes.js';
+import { registerSdkPublisherRoutes } from './publisher/remote-config/sdk.routes.js';
+import { AdMobSsvService } from './publisher/rewards/ssv.service.js';
+import { AdMobReportingClient, Ga4AnalyticsClient } from './publisher/analytics/analytics-clients.js';
+import { AnalyticsService } from './publisher/analytics/analytics.service.js';
+import { registerAnalyticsRoutes } from './publisher/analytics/analytics.routes.js';
+import { GooglePlayApiClient } from './publisher/google-play/play-api.client.js';
+import { GooglePlayService } from './publisher/google-play/play.service.js';
+import { registerPlayRoutes } from './publisher/google-play/play.routes.js';
+
+export interface BuildAppDeps {
+  prisma: PrismaClient;
+  redis: Redis;
+  env: AppEnv;
+  fetchFn?: FetchLike;
+}
+
+export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
+  const { prisma, redis, env } = deps;
+
+  const app = Fastify({
+    logger: buildLoggerOptions(env),
+    trustProxy:
+      env.TRUST_PROXY_HOPS > 0
+        ? (_address: string, hop: number) => hop <= env.TRUST_PROXY_HOPS
+        : false,
+    bodyLimit: 1_048_576,
+  });
+
+  await app.register(helmet, {
+    contentSecurityPolicy: false,
+  });
+
+  await app.register(cors, {
+    origin: env.WEB_ORIGIN,
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'x-csrf-token', 'x-ess-sdk-key'],
+  });
+
+  await app.register(cookie);
+  await app.register(sensible);
+
+  app.setErrorHandler((error, request, reply) => {
+    const prismaErrorCode =
+      error && typeof error === 'object' && 'code' in error
+        ? String((error as { code: unknown }).code)
+        : null;
+
+    if (prismaErrorCode === 'P2002') {
+      return reply.code(409).send({
+        code: 'CONFLICT',
+        message: 'A record with that unique identifier already exists.',
+      });
+    }
+
+    const statusCode =
+      error && typeof error === 'object' && 'statusCode' in error && typeof error.statusCode === 'number'
+        ? error.statusCode
+        : 500;
+
+    if (statusCode >= 500) {
+      request.log.error({ err: error }, 'Unhandled API error');
+      return reply.code(500).send({
+        code: 'INTERNAL_ERROR',
+        message: 'An internal server error occurred.',
+      });
+    }
+
+    const msg = error instanceof Error ? error.message : 'Request error';
+    return reply.code(statusCode).send({
+      code: 'REQUEST_ERROR',
+      message: msg,
+    });
+  });
+
+  app.get('/health', async (_request, reply) => {
+    let dbOk = false;
+    try {
+      await prisma.$queryRaw`SELECT 1`;
+      dbOk = true;
+    } catch {
+      dbOk = false;
+    }
+    const redisHealth = await checkRedisHealth(redis);
+    const status = dbOk ? 'ok' : 'degraded';
+    return reply.code(dbOk ? 200 : 503).send({
+      status,
+      service: 'ess-publisher-api',
+      postgres: dbOk,
+      redis: redisHealth.healthy,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  const authService = new AuthService(prisma, env);
+  const rateLimiter = new RateLimitService(redis, env.NODE_ENV === 'test');
+  const guards = buildAuthGuards(prisma, env, authService);
+  const gamesService = new CoreGamesService(prisma);
+  const oauthService = new GoogleOAuthService(prisma, redis, env, deps.fetchFn);
+  const adMobClient = new AdMobApiClient(deps.fetchFn);
+  const adMobService = new AdMobService(prisma, oauthService, adMobClient);
+  const adControlsService = new AdControlsService(prisma);
+  const remoteConfigService = new RemoteConfigService(prisma, env);
+  const ssvService = new AdMobSsvService(prisma, redis, deps.fetchFn);
+  const analyticsService = new AnalyticsService(
+    prisma,
+    oauthService,
+    new AdMobReportingClient(deps.fetchFn),
+    new Ga4AnalyticsClient(deps.fetchFn),
+  );
+  const playService = new GooglePlayService(
+    prisma,
+    oauthService,
+    new GooglePlayApiClient(deps.fetchFn),
+  );
+
+  await registerAuthRoutes(app, { env, authService, rateLimiter, guards });
+  await registerCoreGamesRoutes(app, { gamesService, guards });
+  await registerPublisherOverviewRoutes(app, { prisma, redis, guards });
+  await registerPublisherGamesRoutes(app, { gamesService, guards });
+  await registerPublisherAdminRoutes(app, { prisma, guards });
+  await registerGoogleAuthRoutes(app, { env, oauthService, adMobService, guards });
+  await registerAdMobRoutes(app, { prisma, adMobService, guards });
+  await registerAdControlsRoutes(app, { adControlsService, guards });
+  await registerRemoteConfigRoutes(app, { remoteConfigService, guards });
+  await registerSdkPublisherRoutes(app, { remoteConfigService, ssvService });
+  await registerAnalyticsRoutes(app, { analyticsService, guards });
+  await registerPlayRoutes(app, { playService, guards });
+
+  return app;
+}

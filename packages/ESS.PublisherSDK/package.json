@@ -1,0 +1,11 @@
+{
+  "name": "com.ess.publisher-sdk",
+  "version": "1.0.0",
+  "displayName": "ESS Publisher SDK",
+  "description": "Shared Unity 6 Publisher SDK for ESS remote configuration (Ed25519 signed), AdMob lifecycle, UMP privacy/consent, diagnostics, and SSV reward verification.",
+  "unity": "6000.3",
+  "unityRelease": "0f1",
+  "author": {
+    "name": "Emperor Smart Solutions (ESS)"
+  }
+}

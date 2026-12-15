@@ -1,0 +1,19 @@
+{
+  "name": "ess-publisher-control-center",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@12.11.2",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "pnpm --filter @ess/shared build && pnpm --filter @ess/api build && pnpm --filter @ess/web build",
+    "dev:api": "pnpm --filter @ess/shared build && pnpm --filter @ess/api dev",
+    "dev:web": "pnpm --filter @ess/shared build && pnpm --filter @ess/web dev",
+    "typecheck": "pnpm --filter @ess/shared typecheck && pnpm --filter @ess/api typecheck && pnpm --filter @ess/web typecheck",
+    "test": "pnpm --filter @ess/shared build && pnpm --filter @ess/api test",
+    "db:generate": "pnpm --filter @ess/api db:generate",
+    "db:migrate": "pnpm --filter @ess/api db:migrate",
+    "db:seed": "pnpm --filter @ess/api db:seed"
+  }
+}
