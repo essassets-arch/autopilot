@@ -128,6 +128,7 @@ export class UnityAdsService {
         connection.encryptedCredentials,
         this.env.ENCRYPTION_MASTER_KEY,
         this.buildAad(connection.organizationId),
+        this.env.ENCRYPTION_PREVIOUS_MASTER_KEY,
       );
       return JSON.parse(plaintext) as StoredUnityCredentials;
     } catch {

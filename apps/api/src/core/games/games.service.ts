@@ -11,9 +11,9 @@ import {
   canonicalJsonStringify,
   randomTokenHex,
   sha256Hex,
-  timingSafeEqualStrings,
 } from '../secrets/crypto.service.js';
 import { fetchGooglePlayStoreIconUrl } from '../../publisher/google-play/play-icon.service.js';
+import { authenticateSdkGame } from '../../publisher/shared/sdk-auth.js';
 
 export interface GameActorContext {
   userId: string;
@@ -433,18 +433,8 @@ export class CoreGamesService {
     gameKey: string,
     sdkKeyHeader: string | undefined,
     payload: SdkHeartbeatInput,
-  ): Promise<{ ok: true; gameId: string; recordedAt: string } | { ok: false; code: 'NOT_FOUND' | 'UNAUTHORIZED' }> {
-    const game = await this.prisma.game.findUnique({ where: { gameKey } });
-    if (!game) {
-      return { ok: false, code: 'NOT_FOUND' };
-    }
-    if (!sdkKeyHeader || !game.sdkClientKeyHash) {
-      return { ok: false, code: 'UNAUTHORIZED' };
-    }
-    const providedHash = sha256Hex(sdkKeyHeader);
-    if (!timingSafeEqualStrings(providedHash, game.sdkClientKeyHash)) {
-      return { ok: false, code: 'UNAUTHORIZED' };
-    }
+  ): Promise<{ ok: true; gameId: string; recordedAt: string }> {
+    const game = await authenticateSdkGame(this.prisma, gameKey, sdkKeyHeader);
 
     const now = new Date();
     await this.prisma.game.update({

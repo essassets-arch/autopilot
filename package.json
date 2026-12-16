@@ -12,6 +12,7 @@
     "dev:web": "pnpm --filter @ess/shared build && pnpm --filter @ess/web dev",
     "typecheck": "pnpm --filter @ess/shared typecheck && pnpm --filter @ess/api typecheck && pnpm --filter @ess/web typecheck",
     "test": "pnpm --filter @ess/shared build && pnpm --filter @ess/api test",
+    "security:check": "node scripts/security-check.mjs",
     "db:generate": "pnpm --filter @ess/api db:generate",
     "db:migrate": "pnpm --filter @ess/api db:migrate",
     "db:seed": "pnpm --filter @ess/api db:seed"

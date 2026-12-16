@@ -97,6 +97,7 @@ export class AdMobReportingClient {
   ): Promise<{ currencyCode: string; rows: AdMobReportRow[] }> {
     const res = await this.fetchFn(url, {
       method: 'POST',
+      signal: AbortSignal.timeout(30_000),
       headers: {
         Authorization: `Bearer ${accessToken}`,
         'Content-Type': 'application/json',
@@ -166,6 +167,7 @@ export class Ga4AnalyticsClient {
     const url = `https://analyticsdata.googleapis.com/v1beta/properties/${params.propertyId}:runReport`;
     const res = await this.fetchFn(url, {
       method: 'POST',
+      signal: AbortSignal.timeout(30_000),
       headers: {
         Authorization: `Bearer ${params.accessToken}`,
         'Content-Type': 'application/json',

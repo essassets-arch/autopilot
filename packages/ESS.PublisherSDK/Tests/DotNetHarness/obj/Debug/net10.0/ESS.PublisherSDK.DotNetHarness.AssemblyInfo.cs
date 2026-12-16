@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("ESS.PublisherSDK.DotNetHarness")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+9a736928f38f815b9f5ab30dc260b6e0c71be1cc")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+dca5dd024c587a88f02edc23a78b60f6dafa88b2")]
 [assembly: System.Reflection.AssemblyProductAttribute("ESS.PublisherSDK.DotNetHarness")]
 [assembly: System.Reflection.AssemblyTitleAttribute("ESS.PublisherSDK.DotNetHarness")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

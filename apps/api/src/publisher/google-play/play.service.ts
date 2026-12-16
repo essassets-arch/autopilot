@@ -8,6 +8,7 @@ import type {
 } from '@ess/shared';
 import type { Prisma, PrismaClient } from '../../generated/prisma/client.js';
 import { recordAuditEvent } from '../../core/audit/audit.service.js';
+import { checkGovernanceAdminMfa } from '../../core/auth/governance.service.js';
 import { computeDimensionHash } from '../../core/secrets/crypto.service.js';
 import type { GoogleOAuthService } from '../google-auth/google-oauth.service.js';
 import {
@@ -953,6 +954,28 @@ export class GooglePlayService {
         409,
         'Production Google Play releases require explicit administrator approval before commit.',
       );
+    }
+
+    if (release.track === 'production') {
+      const mfaCheck = await checkGovernanceAdminMfa(this.prisma, actor.userId);
+      if (!mfaCheck.allowed) {
+        await recordAuditEvent(this.prisma, {
+          actorUserId: actor.userId,
+          actorEmail: actor.email,
+          action: 'PLAY_RELEASE_MFA_REQUIRED_BLOCKED',
+          resourceType: 'PlayReleaseEdit',
+          resourceId: release.id,
+          gameId: release.playAppLink.gameId,
+          ipAddress: actor.ipAddress,
+          userAgent: actor.userAgent,
+          status: 'DENIED',
+        });
+        throw new PlayServiceError(
+          'MFA_REQUIRED_BY_GOVERNANCE',
+          403,
+          'Organization governance requires TOTP MFA enabled on your account before committing production Play releases.',
+        );
+      }
     }
 
     if (release.track === 'production' && release.versionCode) {

@@ -192,6 +192,7 @@ export class UnityAdsApiClient {
       const res = await this.fetchFn(url, {
         ...init,
         method,
+        signal: init.signal ?? AbortSignal.timeout(15_000),
         headers: {
           Authorization: buildBasicAuthHeader(creds),
           Accept: 'application/json',
@@ -410,6 +411,7 @@ export class UnityAdsApiClient {
 
     const res = await this.fetchFn(url.toString(), {
       method: 'GET',
+      signal: AbortSignal.timeout(30_000),
       headers: {
         Authorization: `Token ${statsApiKey}`,
         Accept: 'text/csv, application/json',

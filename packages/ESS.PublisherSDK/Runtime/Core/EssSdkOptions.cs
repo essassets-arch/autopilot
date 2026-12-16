@@ -21,6 +21,7 @@ namespace ESS.PublisherSDK.Core
         public string DeviceIdHash = string.Empty;
         public string CacheFilePath = string.Empty;
         public bool UseTestAdsOnly = false;
+        public bool AllowInsecureLocalHttp = false;
         public string UnityGameId = string.Empty;
         public bool UseUnityAdsTestMode = false;
 
@@ -28,6 +29,18 @@ namespace ESS.PublisherSDK.Core
         {
             if (string.IsNullOrWhiteSpace(BaseApiUrl))
                 throw new ArgumentException("BaseApiUrl is required.");
+            if (!Uri.TryCreate(BaseApiUrl.Trim(), UriKind.Absolute, out Uri parsedUri) ||
+                (!parsedUri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) &&
+                 !parsedUri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new ArgumentException("BaseApiUrl must be an absolute HTTP/HTTPS URL.");
+            }
+            if (parsedUri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) &&
+                !parsedUri.IsLoopback &&
+                !AllowInsecureLocalHttp)
+            {
+                throw new ArgumentException("Plaintext HTTP BaseApiUrl is rejected for non-loopback hosts. Use HTTPS.");
+            }
             if (string.IsNullOrWhiteSpace(GameKey))
                 throw new ArgumentException("GameKey is required.");
             if (string.IsNullOrWhiteSpace(SdkClientKey))

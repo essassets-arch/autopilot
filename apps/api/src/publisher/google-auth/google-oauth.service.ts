@@ -243,6 +243,7 @@ export class GoogleOAuthService {
     code?: string;
     state?: string;
     error?: string;
+    expectedActorUserId?: string | null;
     ipAddress?: string;
     userAgent?: string;
   }): Promise<{
@@ -281,11 +282,21 @@ export class GoogleOAuthService {
       );
     }
 
+    if (params.expectedActorUserId && pending.actorUserId !== params.expectedActorUserId) {
+      throw new GoogleOAuthError(
+        'OAuth callback session belongs to a different administrator than the initiator.',
+        'OAUTH_ACTOR_MISMATCH',
+        403,
+        pending.provider,
+      );
+    }
+
     const provider: SupportedOAuthProvider = pending.provider ?? 'ADMOB';
     const creds = this.assertConfigured(provider);
 
     const tokenRes = await this.fetchFn('https://oauth2.googleapis.com/token', {
       method: 'POST',
+      signal: AbortSignal.timeout(15_000),
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
         code: params.code,
@@ -317,6 +328,7 @@ export class GoogleOAuthService {
     }
 
     const userRes = await this.fetchFn('https://openidconnect.googleapis.com/v1/userinfo', {
+      signal: AbortSignal.timeout(15_000),
       headers: { Authorization: `Bearer ${tokenJson.access_token}` },
     });
     const userJson = (await userRes.json()) as {
@@ -349,6 +361,7 @@ export class GoogleOAuthService {
           existing.encryptedTokens,
           this.env.ENCRYPTION_MASTER_KEY,
           `${provider}:${userJson.sub}`,
+          this.env.ENCRYPTION_PREVIOUS_MASTER_KEY,
         );
         previousRefreshToken = (JSON.parse(decrypted.plaintext) as StoredGoogleTokens).refreshToken;
       } catch {
@@ -529,7 +542,12 @@ export class GoogleOAuthService {
         where: { id: conn.id },
       });
       const reloadedTokens = JSON.parse(
-        decryptSecret(reloaded.encryptedTokens, this.env.ENCRYPTION_MASTER_KEY, aad).plaintext,
+        decryptSecret(
+          reloaded.encryptedTokens,
+          this.env.ENCRYPTION_MASTER_KEY,
+          aad,
+          this.env.ENCRYPTION_PREVIOUS_MASTER_KEY,
+        ).plaintext,
       ) as StoredGoogleTokens;
       return {
         accessToken: reloadedTokens.accessToken,
@@ -545,6 +563,7 @@ export class GoogleOAuthService {
     try {
       const refreshRes = await this.fetchFn('https://oauth2.googleapis.com/token', {
         method: 'POST',
+        signal: AbortSignal.timeout(15_000),
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({
           client_id: creds.clientId,

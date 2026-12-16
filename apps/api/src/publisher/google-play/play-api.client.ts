@@ -63,6 +63,7 @@ export class GooglePlayApiClient {
   ): Promise<T> {
     const res = await this.fetchFn(url, {
       method: init.method ?? 'GET',
+      signal: AbortSignal.timeout(15_000),
       headers: {
         Authorization: `Bearer ${accessToken}`,
         Accept: 'application/json',

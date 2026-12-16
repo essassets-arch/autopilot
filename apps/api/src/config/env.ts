@@ -21,11 +21,18 @@ const EnvSchema = z.object({
   REDIS_URL: z.string().min(1).default('redis://127.0.0.1:6380'),
   SESSION_COOKIE_NAME: z.string().min(3).default('ess_pub_session'),
   SESSION_TTL_HOURS: z.coerce.number().int().min(1).max(720).default(24),
+  SESSION_IDLE_TIMEOUT_MINUTES: z.coerce.number().int().min(5).max(43200).default(480),
+  MAX_ACTIVE_SESSIONS_PER_USER: z.coerce.number().int().min(1).max(100).default(10),
   SESSION_SECRET: z.string().min(32),
   CSRF_SECRET: z.string().min(32),
   ENCRYPTION_MASTER_KEY: z
     .string()
     .regex(/^[0-9a-fA-F]{64}$/, 'ENCRYPTION_MASTER_KEY must be 64 hex characters (32 bytes)'),
+  ENCRYPTION_PREVIOUS_MASTER_KEY: z
+    .string()
+    .regex(/^(?:|[0-9a-fA-F]{64})$/, 'ENCRYPTION_PREVIOUS_MASTER_KEY must be empty or 64 hex characters')
+    .optional()
+    .default(''),
   ENCRYPTION_KEY_VERSION: z.string().min(1).max(32).default('v1'),
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(0),
   REMOTE_CONFIG_KEY_ID: z.string().default('ess-rc-2026-v1'),

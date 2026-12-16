@@ -8,6 +8,7 @@ import {
   UuidParamSchema,
 } from '@ess/shared';
 import type { buildAuthGuards } from '../auth/auth.middleware.js';
+import { SdkAuthError } from '../../publisher/shared/sdk-auth.js';
 import { CoreGamesService } from './games.service.js';
 
 export async function registerCoreGamesRoutes(
@@ -132,13 +133,16 @@ export async function registerCoreGamesRoutes(
     }
     const headerVal = request.headers['x-ess-sdk-key'];
     const sdkKey = Array.isArray(headerVal) ? headerVal[0] : headerVal;
-    const result = await gamesService.recordSdkHeartbeat(gameKey, sdkKey, parsed.data);
-    if (!result.ok) {
-      return reply.code(result.code === 'NOT_FOUND' ? 404 : 401).send({
-        code: result.code,
-        message: result.code === 'NOT_FOUND' ? 'Unknown gameKey.' : 'Invalid SDK client key.',
-      });
+    try {
+      return await gamesService.recordSdkHeartbeat(gameKey, sdkKey, parsed.data);
+    } catch (err) {
+      if (err instanceof SdkAuthError) {
+        return reply.code(err.statusCode).send({
+          code: err.code,
+          message: err.message,
+        });
+      }
+      throw err;
     }
-    return result;
   });
 }

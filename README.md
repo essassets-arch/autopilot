@@ -4,7 +4,7 @@ Centralized **Publisher Control Center** integrated into ESS Super Admin and ESS
 
 ## Complete Documentation
 
-Everything for this project — System Architecture, UI Navigation & Design Tokens, Backend Modules, 46-Model Database Schema, Security & Cryptography, Google & Unity Cloud Integrations, Full API/SDK Reference, Unity 6 SDK Guide, and Operations Runbook — lives in one single document:
+Everything for this project — System Architecture, UI Navigation & Design Tokens, Backend Modules, 53-Model Database Schema, Security & Cryptography, Google & Unity Cloud Integrations, Full API/SDK Reference, Unity 6 SDK Guide, and Operations Runbook — lives in one single document:
 
 - **[Master Documentation (`docs/MASTER_DOCUMENTATION.md`)](docs/MASTER_DOCUMENTATION.md)**
 

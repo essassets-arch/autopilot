@@ -2,8 +2,9 @@ import crypto from 'node:crypto';
 import type { Redis } from 'ioredis';
 import type { Prisma, PrismaClient } from '../../generated/prisma/client.js';
 import { recordAuditEvent } from '../../core/audit/audit.service.js';
-import { sha256Hex, timingSafeEqualStrings } from '../../core/secrets/crypto.service.js';
+import { sha256Hex } from '../../core/secrets/crypto.service.js';
 import type { FetchLike } from '../google-auth/google-oauth.service.js';
+import { authenticateSdkGame } from '../shared/sdk-auth.js';
 
 export const ADMOB_SSV_KEYS_URL = 'https://www.gstatic.com/admob/reward/verifier-keys.json';
 const REDIS_SSV_KEYS_KEY = 'ess:admob:ssv:verifier_keys';
@@ -124,6 +125,7 @@ export class AdMobSsvService {
 
     const res = await this.fetchImpl(ADMOB_SSV_KEYS_URL, {
       method: 'GET',
+      signal: AbortSignal.timeout(8_000),
       headers: { Accept: 'application/json' },
     });
     if (!res.ok) {
@@ -338,16 +340,7 @@ export class AdMobSsvService {
     transactionId: string,
     playerId?: string,
   ) {
-    const game = await this.prisma.game.findUnique({ where: { gameKey } });
-    if (!game) {
-      throw new SsvVerificationError('NOT_FOUND', 404, 'Unknown gameKey.');
-    }
-    if (!sdkKeyHeader || !game.sdkClientKeyHash) {
-      throw new SsvVerificationError('UNAUTHORIZED', 401, 'Invalid or missing SDK client key.');
-    }
-    if (!timingSafeEqualStrings(sha256Hex(sdkKeyHeader), game.sdkClientKeyHash)) {
-      throw new SsvVerificationError('UNAUTHORIZED', 401, 'Invalid SDK client key.');
-    }
+    const game = await authenticateSdkGame(this.prisma, gameKey, sdkKeyHeader);
 
     const tx = await this.prisma.rewardTransaction.findFirst({
       where: {

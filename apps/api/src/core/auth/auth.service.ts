@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import argon2 from 'argon2';
+import type { Redis } from 'ioredis';
 import type { PermissionKey } from '@ess/shared';
 import type { PrismaClient } from '../../generated/prisma/client.js';
 import type { AppEnv } from '../../config/env.js';
@@ -45,7 +46,16 @@ export class AuthService {
   constructor(
     private readonly prisma: PrismaClient,
     private readonly env: AppEnv,
+    private readonly redis: Redis | null = null,
   ) {}
+
+  private idleKey(sessionId: string): string {
+    return `ess_pub:sess_idle:${sessionId}`;
+  }
+
+  private getIdleSeconds(): number {
+    return Math.max(300, (this.env.SESSION_IDLE_TIMEOUT_MINUTES ?? 480) * 60);
+  }
 
   async verifyPasswordStep(params: {
     email: string;
@@ -161,6 +171,30 @@ export class AuthService {
       },
     });
 
+    const maxActiveSessions = this.env.MAX_ACTIVE_SESSIONS_PER_USER ?? 10;
+    const activeSessions = await this.prisma.userSession.findMany({
+      where: {
+        userId: user.id,
+        revokedAt: null,
+        expiresAt: { gt: new Date() },
+      },
+      orderBy: [{ createdAt: 'desc' }],
+      select: { id: true },
+    });
+    if (activeSessions.length > maxActiveSessions) {
+      const excessIds = activeSessions.slice(maxActiveSessions).map((s) => s.id);
+      await this.prisma.userSession.updateMany({
+        where: { id: { in: excessIds }, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+    }
+
+    if (this.redis && this.redis.status === 'ready') {
+      await this.redis
+        .set(this.idleKey(session.id), '1', 'EX', this.getIdleSeconds())
+        .catch(() => undefined);
+    }
+
     await this.prisma.user.update({
       where: { id: user.id },
       data: { lastLoginAt: new Date() },
@@ -253,6 +287,27 @@ export class AuthService {
     }
     if (session.user.status !== 'ACTIVE') {
       return null;
+    }
+
+    if (this.redis && this.redis.status === 'ready') {
+      const idleSec = this.getIdleSeconds();
+      const idleKey = this.idleKey(session.id);
+      const ageMs = Date.now() - session.createdAt.getTime();
+      if (ageMs > idleSec * 1000) {
+        try {
+          const active = await this.redis.get(idleKey);
+          if (!active) {
+            await this.prisma.userSession.update({
+              where: { id: session.id },
+              data: { revokedAt: new Date() },
+            });
+            return null;
+          }
+        } catch {
+          // Non-fatal fallback if Redis lookup temporarily fails
+        }
+      }
+      await this.redis.set(idleKey, '1', 'EX', idleSec).catch(() => undefined);
     }
 
     const roles = session.user.userRoles.map((ur) => ur.role.key);

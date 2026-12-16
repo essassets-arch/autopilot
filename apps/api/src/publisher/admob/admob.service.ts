@@ -1380,6 +1380,7 @@ export class AdMobService {
           publisherId: true,
           resourceName: true,
           writeAccessStatus: true,
+          connection: { select: { grantedScopes: true, status: true } },
         },
       }),
       this.prisma.mediationGroup.findMany({
@@ -1410,6 +1411,12 @@ export class AdMobService {
       }
     }
 
+    const hasMonetizationScope = accounts.some((a) =>
+      a.connection.grantedScopes.includes('https://www.googleapis.com/auth/admob.monetization'),
+    );
+    const hasVerifiedWriteAccess = accounts.some((a) => a.writeAccessStatus === 'AUTHORIZED');
+    const adSourcesReady = adSourcesByAccount.some((a) => !a.error);
+
     return {
       mediationGroups: groups.map((g) => ({
         ...g,
@@ -1419,10 +1426,20 @@ export class AdMobService {
       })),
       adSourcesByAccount,
       capabilities: {
-        listGroups: 'AUTHORIZED_WITH_MONETIZATION_SCOPE',
-        createAndPatchGroups: 'LIMITED_ACCESS_403_HANDLED',
-        listAdSources: 'SUPPORTED',
-        createAdUnitMappings: 'LIMITED_ACCESS_403_HANDLED',
+        listGroups: hasMonetizationScope
+          ? 'AUTHORIZED_WITH_MONETIZATION_SCOPE'
+          : 'REQUIRES_MONETIZATION_SCOPE',
+        createAndPatchGroups: !hasMonetizationScope
+          ? 'REQUIRES_MONETIZATION_SCOPE'
+          : hasVerifiedWriteAccess
+            ? 'SUPPORTED'
+            : 'LIMITED_ACCESS_403_HANDLED',
+        listAdSources: adSourcesReady ? 'SUPPORTED' : 'REQUIRES_CONNECTION',
+        createAdUnitMappings: !hasMonetizationScope
+          ? 'REQUIRES_MONETIZATION_SCOPE'
+          : hasVerifiedWriteAccess
+            ? 'SUPPORTED'
+            : 'LIMITED_ACCESS_403_HANDLED',
       },
     };
   }

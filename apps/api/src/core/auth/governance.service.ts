@@ -111,3 +111,24 @@ export async function updateGovernancePolicy(
 
   return getGovernanceSummary(prisma);
 }
+
+export async function checkGovernanceAdminMfa(
+  prisma: DbClientLike,
+  actorUserId: string,
+): Promise<{ allowed: boolean; requireAdminMfa: boolean }> {
+  const [policy, user] = await Promise.all([
+    prisma.governancePolicy.findUnique({
+      where: { singletonKey: 'GOVERNANCE' },
+      select: { requireAdminMfa: true },
+    }),
+    prisma.user.findUnique({
+      where: { id: actorUserId },
+      select: { mfaEnabled: true },
+    }),
+  ]);
+  const requireAdminMfa = policy?.requireAdminMfa ?? false;
+  if (!requireAdminMfa) {
+    return { allowed: true, requireAdminMfa: false };
+  }
+  return { allowed: Boolean(user?.mfaEnabled), requireAdminMfa: true };
+}

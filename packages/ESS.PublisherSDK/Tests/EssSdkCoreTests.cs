@@ -596,6 +596,37 @@ namespace ESS.PublisherSDK.Tests
             Assert.That(impressionEvents, Is.EqualTo(1));
         }
 
+        [Test]
+        public void EssSdkOptions_RejectsNonLoopbackHttpByDefaultAndAllowsHttps()
+        {
+            var insecureOpts = new EssSdkOptions
+            {
+                BaseApiUrl = "http://api.emperorsmartsolutions.com",
+                GameKey = "flipora",
+                SdkClientKey = "sdk_key_123",
+                EmbeddedPublicKeyRawBase64 = TestPubRawBase64,
+            };
+            Assert.Throws<ArgumentException>(() => insecureOpts.Validate());
+
+            var localLoopbackOpts = new EssSdkOptions
+            {
+                BaseApiUrl = "http://127.0.0.1:4100",
+                GameKey = "flipora",
+                SdkClientKey = "sdk_key_123",
+                EmbeddedPublicKeyRawBase64 = TestPubRawBase64,
+            };
+            Assert.DoesNotThrow(() => localLoopbackOpts.Validate());
+
+            var prodHttpsOpts = new EssSdkOptions
+            {
+                BaseApiUrl = "https://api.emperorsmartsolutions.com",
+                GameKey = "flipora",
+                SdkClientKey = "sdk_key_123",
+                EmbeddedPublicKeyRawBase64 = TestPubRawBase64,
+            };
+            Assert.DoesNotThrow(() => prodHttpsOpts.Validate());
+        }
+
         private static byte[] HexToBytes(string hex)
         {
             byte[] bytes = new byte[hex.Length / 2];

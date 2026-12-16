@@ -11,7 +11,7 @@ import { checkRedisHealth } from './config/redis.js';
 import { AuthService } from './core/auth/auth.service.js';
 import { MfaService } from './core/auth/mfa.service.js';
 import { buildAuthGuards } from './core/auth/auth.middleware.js';
-import { RateLimitService } from './core/auth/rate-limiter.service.js';
+import { RateLimitService, type RateLimitOverrides } from './core/auth/rate-limiter.service.js';
 import { registerAuthRoutes } from './core/auth/auth.routes.js';
 import { CoreGamesService } from './core/games/games.service.js';
 import { registerCoreGamesRoutes } from './core/games/games.routes.js';
@@ -55,6 +55,7 @@ export interface BuildAppDeps {
   redis: Redis;
   env: AppEnv;
   fetchFn?: FetchLike;
+  rateLimitOverrides?: RateLimitOverrides;
 }
 
 export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
@@ -135,10 +136,54 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
     });
   });
 
-  const authService = new AuthService(prisma, env);
-  const mfaService = new MfaService(prisma, env);
-  const rateLimiter = new RateLimitService(redis, env.NODE_ENV === 'test');
+  const authService = new AuthService(prisma, env, redis);
+  const mfaService = new MfaService(prisma, env, redis);
+  const rateLimiter = new RateLimitService(
+    redis,
+    env.NODE_ENV === 'test',
+    deps.rateLimitOverrides,
+  );
   const guards = buildAuthGuards(prisma, env, authService);
+
+  app.addHook('onRequest', async (request, reply) => {
+    const rawUrl = request.url.split('?')[0] ?? request.url;
+    if (request.method === 'OPTIONS' || rawUrl === '/health') {
+      return;
+    }
+    if (rawUrl === '/api/v1/auth/login' || rawUrl === '/api/v1/auth/login/mfa') {
+      return;
+    }
+
+    let limitRes;
+    if (
+      rawUrl === '/api/v1/auth/csrf' ||
+      rawUrl === '/api/v1/publisher/google-auth/callback'
+    ) {
+      limitRes = await rateLimiter.consumeBucket('publicAuth', request.ip);
+    } else if (rawUrl.startsWith('/api/v1/sdk/ssv/')) {
+      limitRes = await rateLimiter.consumeBucket('ssv', `${request.ip}:ssv`);
+    } else if (rawUrl.startsWith('/api/v1/sdk/games/')) {
+      const seg = rawUrl.split('/')[5] ?? 'unknown';
+      limitRes = await rateLimiter.consumeBucket('sdk', `${request.ip}:${seg}`);
+    } else if (rawUrl.startsWith('/api/v1/')) {
+      const isRead = request.method === 'GET' || request.method === 'HEAD';
+      limitRes = await rateLimiter.consumeBucket(isRead ? 'apiRead' : 'apiMutation', request.ip);
+    } else {
+      return;
+    }
+
+    if (typeof limitRes.remainingPoints === 'number') {
+      reply.header('X-RateLimit-Remaining', String(limitRes.remainingPoints));
+    }
+
+    if (!limitRes.allowed) {
+      reply.header('Retry-After', String(limitRes.retryAfterSeconds));
+      return reply.code(429).send({
+        code: 'RATE_LIMITED',
+        message: `Rate limit exceeded. Retry after ${limitRes.retryAfterSeconds} seconds.`,
+      });
+    }
+  });
   const gamesService = new CoreGamesService(prisma);
   const oauthService = new GoogleOAuthService(prisma, redis, env, deps.fetchFn);
   const adMobClient = new AdMobApiClient(deps.fetchFn);
@@ -186,7 +231,7 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
   await registerPublisherOverviewRoutes(app, { prisma, redis, guards, scheduler });
   await registerPublisherGamesRoutes(app, { prisma, gamesService, guards });
   await registerPublisherAdminRoutes(app, { prisma, guards });
-  await registerGoogleAuthRoutes(app, { env, oauthService, adMobService, guards });
+  await registerGoogleAuthRoutes(app, { env, authService, oauthService, adMobService, guards });
   await registerAdMobRoutes(app, { prisma, adMobService, guards });
   await registerAdControlsRoutes(app, { adControlsService, guards });
   await registerRemoteConfigRoutes(app, { remoteConfigService, guards });

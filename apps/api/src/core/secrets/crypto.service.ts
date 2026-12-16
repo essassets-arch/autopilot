@@ -45,24 +45,18 @@ export function encryptSecret(
   ].join(':');
 }
 
-export function decryptSecret(
-  envelope: string,
+function decryptWithKeyHex(
+  keyVersion: string,
+  iv: Buffer,
+  tag: Buffer,
+  ciphertext: Buffer,
   masterKeyHex: string,
   aadContext: string,
 ): { plaintext: string; keyVersion: string } {
-  const parts = envelope.split(':');
-  if (parts.length !== 4) {
-    throw new Error('Malformed encrypted secret envelope');
-  }
-  const [keyVersion, ivB64, tagB64, cipherB64] = parts as [string, string, string, string];
   const key = Buffer.from(masterKeyHex, 'hex');
   if (key.length !== 32) {
     throw new Error('Master encryption key must decode to exactly 32 bytes');
   }
-  const iv = Buffer.from(ivB64, 'base64url');
-  const tag = Buffer.from(tagB64, 'base64url');
-  const ciphertext = Buffer.from(cipherB64, 'base64url');
-
   const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv, {
     authTagLength: GCM_TAG_BYTES,
   });
@@ -70,6 +64,31 @@ export function decryptSecret(
   decipher.setAuthTag(tag);
   const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
   return { plaintext: decrypted.toString('utf8'), keyVersion };
+}
+
+export function decryptSecret(
+  envelope: string,
+  masterKeyHex: string,
+  aadContext: string,
+  fallbackMasterKeyHex?: string,
+): { plaintext: string; keyVersion: string } {
+  const parts = envelope.split(':');
+  if (parts.length !== 4) {
+    throw new Error('Malformed encrypted secret envelope');
+  }
+  const [keyVersion, ivB64, tagB64, cipherB64] = parts as [string, string, string, string];
+  const iv = Buffer.from(ivB64, 'base64url');
+  const tag = Buffer.from(tagB64, 'base64url');
+  const ciphertext = Buffer.from(cipherB64, 'base64url');
+
+  try {
+    return decryptWithKeyHex(keyVersion, iv, tag, ciphertext, masterKeyHex, aadContext);
+  } catch (primaryErr) {
+    if (fallbackMasterKeyHex && /^[0-9a-fA-F]{64}$/.test(fallbackMasterKeyHex)) {
+      return decryptWithKeyHex(keyVersion, iv, tag, ciphertext, fallbackMasterKeyHex, aadContext);
+    }
+    throw primaryErr;
+  }
 }
 
 export function canonicalJsonStringify(value: unknown): string {

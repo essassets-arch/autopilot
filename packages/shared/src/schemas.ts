@@ -65,14 +65,16 @@ export const MfaDisableSchema = z.object({
 });
 export type MfaDisableInput = z.infer<typeof MfaDisableSchema>;
 
-const HttpsImageUrlSchema = z
+const HttpsPublicUrlSchema = z
   .string()
   .trim()
-  .max(512)
+  .max(500)
   .regex(
-    /^https:\/\/(?!localhost(?:[:/]|$)|127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|\[?::1\]?)[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(?::\d+)?\/\S+$/,
-    'Icon URL must be a public HTTPS image URL',
+    /^https:\/\/(?!localhost(?:[:/]|$)|127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|\[?::1\]?)[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(?::\d+)?(?:\/\S*)?$/,
+    'URL must be a public https:// destination',
   );
+
+const HttpsImageUrlSchema = HttpsPublicUrlSchema;
 
 export const CreateGameSchema = z.object({
   gameKey: z
@@ -576,10 +578,8 @@ export const LiveOpsConfigSchema = z.object({
   botWaitSeconds: z.coerce.number().int().min(0).max(300).default(15),
   minSupportedVersion: z.string().trim().max(32).nullable().optional(),
   forceUpdateUrl: z
-    .string()
-    .trim()
-    .max(500)
-    .refine((v) => !v || /^https?:\/\//i.test(v), 'Force update URL must start with http:// or https://')
+    .union([HttpsPublicUrlSchema, z.literal('')])
+    .transform((v) => (v === '' ? null : v))
     .nullable()
     .optional(),
   inGameAnnouncement: z.string().trim().max(400).nullable().optional(),
@@ -827,7 +827,7 @@ export const CreateUnityAdsAppSchema = z.object({
   platform: z.enum(UNITY_ADS_PLATFORMS),
   store: z.enum(UNITY_ADS_STORES).optional(),
   storeId: z.string().trim().max(255).optional(),
-  iconUrl: z.string().trim().url().max(500).optional(),
+  iconUrl: HttpsImageUrlSchema.optional(),
   projectId: z.string().uuid().optional(),
   projectName: z.string().trim().min(1).max(160).optional(),
   coppa: z.boolean().optional(),

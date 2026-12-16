@@ -1,11 +1,13 @@
 import crypto from 'node:crypto';
 import argon2 from 'argon2';
+import type { Redis } from 'ioredis';
 import type { PrismaClient } from '../../generated/prisma/client.js';
 import type { AppEnv } from '../../config/env.js';
 import { recordAuditEvent } from '../audit/audit.service.js';
 import {
   decryptSecret,
   encryptSecret,
+  randomTokenHex,
   sha256Hex,
   timingSafeEqualStrings,
 } from '../secrets/crypto.service.js';
@@ -35,14 +37,18 @@ export class MfaServiceError extends Error {
 interface EphemeralTokenPayload {
   typ: 'mfa_setup' | 'mfa_login';
   userId: string;
+  jti?: string;
   secretEnc?: string;
   exp: number;
 }
 
 export class MfaService {
+  private readonly usedChallengeMemory = new Map<string, number>();
+
   constructor(
     private readonly prisma: PrismaClient,
     private readonly env: AppEnv,
+    private readonly redis: Redis | null = null,
   ) {}
 
   private signToken(payload: EphemeralTokenPayload): string {
@@ -86,8 +92,62 @@ export class MfaService {
     return this.signToken({
       typ: 'mfa_login',
       userId,
+      jti: randomTokenHex(16),
       exp: Date.now() + CHALLENGE_TTL_MS,
     });
+  }
+
+  peekChallengeUserId(mfaChallengeToken: string): string | null {
+    const payload = this.verifyToken(mfaChallengeToken, 'mfa_login');
+    return payload?.userId ?? null;
+  }
+
+  private purgeExpiredMemoryJtis(): void {
+    const now = Date.now();
+    for (const [jti, exp] of this.usedChallengeMemory.entries()) {
+      if (exp <= now) {
+        this.usedChallengeMemory.delete(jti);
+      }
+    }
+  }
+
+  private async isChallengeUsed(jti: string): Promise<boolean> {
+    this.purgeExpiredMemoryJtis();
+    const memExp = this.usedChallengeMemory.get(jti);
+    if (memExp && memExp > Date.now()) {
+      return true;
+    }
+    if (this.redis && this.redis.status === 'ready') {
+      try {
+        const exists = await this.redis.get(`ess_pub:mfa_jti:${jti}`);
+        return Boolean(exists);
+      } catch {
+        // Fallback cleanly to memory map when Redis read fails
+      }
+    }
+    return false;
+  }
+
+  private async claimChallengeSingleUse(jti: string, expMs: number): Promise<boolean> {
+    this.purgeExpiredMemoryJtis();
+    const existing = this.usedChallengeMemory.get(jti);
+    if (existing && existing > Date.now()) {
+      return false;
+    }
+
+    const ttlMs = Math.max(5_000, expMs - Date.now());
+    if (this.redis && this.redis.status === 'ready') {
+      try {
+        const res = await this.redis.set(`ess_pub:mfa_jti:${jti}`, '1', 'PX', ttlMs, 'NX');
+        if (res !== 'OK') {
+          return false;
+        }
+      } catch {
+        // Fallback to process-local single-use tracking when Redis is unreachable
+      }
+    }
+    this.usedChallengeMemory.set(jti, expMs);
+    return true;
   }
 
   async getMfaStatus(userId: string) {
@@ -187,6 +247,7 @@ export class MfaService {
         payload.secretEnc,
         this.env.ENCRYPTION_MASTER_KEY,
         `user-mfa-setup:${params.userId}`,
+        this.env.ENCRYPTION_PREVIOUS_MASTER_KEY,
       ).plaintext;
     } catch {
       throw new MfaServiceError('INVALID_SETUP_TOKEN', 400, 'Invalid MFA setup token.');
@@ -267,6 +328,7 @@ export class MfaService {
       user.mfaSecretEncrypted,
       this.env.ENCRYPTION_MASTER_KEY,
       `user-mfa:${user.id}`,
+      this.env.ENCRYPTION_PREVIOUS_MASTER_KEY,
     ).plaintext;
 
     if (verifyTotpCode(secretBase32, params.code, 1)) {
@@ -321,7 +383,10 @@ export class MfaService {
     userAgent?: string;
   }): Promise<{ ok: true; userId: string; email: string; usedBackupCode: boolean } | { ok: false }> {
     const payload = this.verifyToken(params.mfaChallengeToken, 'mfa_login');
-    if (!payload) {
+    if (!payload || !payload.jti) {
+      return { ok: false };
+    }
+    if (await this.isChallengeUsed(payload.jti)) {
       return { ok: false };
     }
     const verified = await this.verifyCodeForUser({
@@ -331,6 +396,10 @@ export class MfaService {
       userAgent: params.userAgent,
     });
     if (!verified.ok || !verified.email) {
+      return { ok: false };
+    }
+    const claimed = await this.claimChallengeSingleUse(payload.jti, payload.exp);
+    if (!claimed) {
       return { ok: false };
     }
     return {

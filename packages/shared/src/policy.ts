@@ -222,9 +222,12 @@ export function normalizeLiveOpsConfig(raw: unknown): LiveOpsConfig {
     typeof rec.minSupportedVersion === 'string' && rec.minSupportedVersion.trim().length > 0
       ? rec.minSupportedVersion.trim().slice(0, 32)
       : null;
+  const rawForceUrl = typeof rec.forceUpdateUrl === 'string' ? rec.forceUpdateUrl.trim() : '';
   const forceUpdateUrl =
-    typeof rec.forceUpdateUrl === 'string' && /^https?:\/\//i.test(rec.forceUpdateUrl.trim())
-      ? rec.forceUpdateUrl.trim().slice(0, 500)
+    /^https:\/\/(?!localhost(?:[:/]|$)|127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|\[?::1\]?)/i.test(
+      rawForceUrl,
+    )
+      ? rawForceUrl.slice(0, 500)
       : null;
   const inGameAnnouncement =
     typeof rec.inGameAnnouncement === 'string' && rec.inGameAnnouncement.trim().length > 0

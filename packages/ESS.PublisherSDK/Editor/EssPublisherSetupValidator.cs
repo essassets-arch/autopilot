@@ -32,7 +32,15 @@ namespace ESS.PublisherSDK.Editor
                         continue;
                     }
                     asset.Options.Validate();
-                    Debug.Log($"[ESS.PublisherSDK] Verified configuration in {path} for gameKey '{asset.Options.GameKey}'.");
+                    if (Uri.TryCreate(asset.Options.BaseApiUrl.Trim(), UriKind.Absolute, out Uri apiUri) &&
+                        !apiUri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Debug.LogError($"[ESS.PublisherSDK] SECURITY WARNING in {path}: BaseApiUrl '{asset.Options.BaseApiUrl}' is not HTTPS. Switch to https:// before building an Android/iOS store release.");
+                    }
+                    else
+                    {
+                        Debug.Log($"[ESS.PublisherSDK] Verified configuration in {path} for gameKey '{asset.Options.GameKey}'.");
+                    }
                 }
                 catch (Exception ex)
                 {

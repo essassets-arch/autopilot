@@ -1,0 +1,15 @@
+admin.emperorsmartsolutions.com {
+	encode zstd gzip
+	header -Server
+	reverse_proxy web:3100 {
+		header_up X-Forwarded-Proto {scheme}
+	}
+}
+
+api.emperorsmartsolutions.com {
+	encode zstd gzip
+	header -Server
+	reverse_proxy api:4100 {
+		header_up X-Forwarded-Proto {scheme}
+	}
+}

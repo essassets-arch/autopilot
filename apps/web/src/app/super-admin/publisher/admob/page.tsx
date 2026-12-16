@@ -1984,34 +1984,80 @@ function AdMobStudioContent() {
 
                 {mediation && (
                   <div className="mt-4 grid gap-2.5 sm:grid-cols-2">
-                    {[
-                      {
-                        label: 'List Mediation Groups',
-                        status: 'PENDING',
-                        badge: 'Requires Monetization Scope',
-                      },
-                      {
-                        label: 'Create / Patch Mediation Groups',
-                        status: 'LIMITED_ACCESS',
-                        badge: 'Limited Access (403 Handled)',
-                      },
-                      {
-                        label: 'List Ad Sources',
-                        status: 'HEALTHY',
-                        badge: 'Supported',
-                      },
-                      {
-                        label: 'Create Ad Unit Mappings',
-                        status: 'LIMITED_ACCESS',
-                        badge: 'Limited Access (403 Handled)',
-                      },
-                    ].map((cap) => (
+                    {(
+                      [
+                        { label: 'List Mediation Groups', key: 'listGroups' },
+                        { label: 'Create / Patch Mediation Groups', key: 'createAndPatchGroups' },
+                        { label: 'List Ad Sources', key: 'listAdSources' },
+                        { label: 'Create Ad Unit Mappings', key: 'createAdUnitMappings' },
+                      ] as const
+                    ).map((item) => {
+                      const raw = mediation.capabilities[item.key] ?? 'PENDING';
+                      const status =
+                        raw === 'SUPPORTED' || raw === 'AUTHORIZED_WITH_MONETIZATION_SCOPE'
+                          ? 'HEALTHY'
+                          : raw === 'LIMITED_ACCESS_403_HANDLED'
+                            ? 'LIMITED_ACCESS'
+                            : 'PENDING';
+                      const badge =
+                        raw === 'SUPPORTED'
+                          ? 'Supported'
+                          : raw === 'AUTHORIZED_WITH_MONETIZATION_SCOPE'
+                            ? 'Authorized (Monetization Scope)'
+                            : raw === 'LIMITED_ACCESS_403_HANDLED'
+                              ? 'Limited Access (403 Handled)'
+                              : 'Requires Scope / Connection';
+                      return { label: item.label, status, badge };
+                    }).map((cap) => (
                       <div
                         key={cap.label}
                         className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[var(--soft)] px-4 py-2.5 text-sm"
                       >
                         <span className="font-medium text-[var(--ink)]">{cap.label}</span>
                         <StatusBadge status={cap.status} label={cap.badge} />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="ess-card p-6">
+                <h3 className="m-0 text-lg font-bold">Configured Ad Sources</h3>
+                {!mediation || mediation.adSourcesByAccount.length === 0 ? (
+                  <div className="mt-4">
+                    <EmptyState
+                      title="No AdMob accounts loaded"
+                      description="Connect a Google AdMob account to inspect available mediation ad sources."
+                    />
+                  </div>
+                ) : (
+                  <div className="mt-3 flex flex-col gap-3">
+                    {mediation.adSourcesByAccount.map((acc) => (
+                      <div key={acc.publisherId} className="rounded-2xl bg-[var(--soft)] p-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="mono font-bold text-[var(--ink)]">{acc.publisherId}</span>
+                          <span className="text-xs text-[var(--muted)]">
+                            {acc.error ? 'Sync error' : `${acc.sources.length} ad source(s)`}
+                          </span>
+                        </div>
+                        {acc.error ? (
+                          <p className="mt-2 mb-0 text-xs text-[var(--coral)]">{acc.error}</p>
+                        ) : acc.sources.length === 0 ? (
+                          <p className="mt-2 mb-0 text-xs text-[var(--muted)]">
+                            No mediation ad sources returned for this account.
+                          </p>
+                        ) : (
+                          <div className="mt-2.5 flex flex-wrap gap-1.5">
+                            {acc.sources.map((src) => (
+                              <span
+                                key={src.name}
+                                className="rounded-full bg-[var(--surface)] px-3 py-1 text-xs font-medium text-[var(--ink)] ring-1 ring-[var(--line)]"
+                              >
+                                {src.title}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>

@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { PERMISSIONS, StartAdMobOAuthSchema } from '@ess/shared';
 import { z } from 'zod';
 import type { AppEnv } from '../../config/env.js';
+import type { AuthService } from '../../core/auth/auth.service.js';
 import type { buildAuthGuards } from '../../core/auth/auth.middleware.js';
 import {
   GoogleOAuthError,
@@ -16,12 +17,13 @@ export async function registerGoogleAuthRoutes(
   app: FastifyInstance,
   deps: {
     env: AppEnv;
+    authService: AuthService;
     oauthService: GoogleOAuthService;
     adMobService: AdMobService;
     guards: ReturnType<typeof buildAuthGuards>;
   },
 ): Promise<void> {
-  const { env, oauthService, adMobService, guards } = deps;
+  const { env, authService, oauthService, adMobService, guards } = deps;
 
   app.post(
     '/api/v1/publisher/admob/connections/start',
@@ -118,10 +120,21 @@ export async function registerGoogleAuthRoutes(
     const webBase = env.WEB_ORIGIN.replace(/\/+$/, '');
 
     try {
+      const rawSession = request.cookies[env.SESSION_COOKIE_NAME];
+      const sessionPrincipal = rawSession ? await authService.resolveSession(rawSession) : null;
+      if (rawSession && !sessionPrincipal) {
+        throw new GoogleOAuthError(
+          'Your administrator session expired during OAuth. Sign in again and retry.',
+          'OAUTH_SESSION_EXPIRED',
+          401,
+        );
+      }
+
       const result = await oauthService.handleOAuthCallback({
         code: query.code,
         state: query.state,
         error: query.error,
+        expectedActorUserId: sessionPrincipal?.userId ?? null,
         ipAddress: request.ip,
         userAgent: request.headers['user-agent'],
       });

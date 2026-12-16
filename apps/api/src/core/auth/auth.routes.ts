@@ -133,6 +133,14 @@ export async function registerAuthRoutes(
             email: step.email,
           });
         }
+        const mfaLimit = await rateLimiter.consumeMfaAttempt(request.ip, step.userId);
+        if (!mfaLimit.allowed) {
+          reply.header('Retry-After', String(mfaLimit.retryAfterSeconds));
+          return reply.code(429).send({
+            code: 'RATE_LIMITED',
+            message: `Too many MFA verification attempts. Retry after ${mfaLimit.retryAfterSeconds} seconds.`,
+          });
+        }
         const mfaCheck = await mfaService.verifyCodeForUser({
           userId: step.userId,
           code: parsed.data.totpCode,
@@ -145,6 +153,7 @@ export async function registerAuthRoutes(
             message: 'Invalid 6-digit authenticator code or recovery code.',
           });
         }
+        await rateLimiter.resetMfaAttempt(request.ip, step.userId);
         usedBackupCode = mfaCheck.usedBackupCode;
       }
 
@@ -177,7 +186,9 @@ export async function registerAuthRoutes(
         });
       }
 
-      const limit = await rateLimiter.consumeLoginAttempt(request.ip, 'mfa-challenge');
+      const challengeUserId =
+        mfaService.peekChallengeUserId(parsed.data.mfaChallengeToken) ?? 'invalid-challenge';
+      const limit = await rateLimiter.consumeMfaAttempt(request.ip, challengeUserId);
       if (!limit.allowed) {
         reply.header('Retry-After', String(limit.retryAfterSeconds));
         return reply.code(429).send({
@@ -200,7 +211,7 @@ export async function registerAuthRoutes(
       }
 
       await rateLimiter.resetLoginAttempt(request.ip, verified.email);
-      await rateLimiter.resetLoginAttempt(request.ip, 'mfa-challenge');
+      await rateLimiter.resetMfaAttempt(request.ip, verified.userId);
 
       const issued = await authService.issueSessionForUserId(verified.userId, {
         ipAddress: request.ip,

@@ -96,6 +96,7 @@ export class AdMobApiClient {
       const res = await this.fetchFn(url, {
         ...init,
         method,
+        signal: init.signal ?? AbortSignal.timeout(15_000),
         headers: {
           Authorization: `Bearer ${accessToken}`,
           Accept: 'application/json',

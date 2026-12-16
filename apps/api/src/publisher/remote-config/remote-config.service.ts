@@ -11,7 +11,7 @@ import {
 import type { Prisma, PrismaClient } from '../../generated/prisma/client.js';
 import type { AppEnv } from '../../config/env.js';
 import { recordAuditEvent } from '../../core/audit/audit.service.js';
-import { getGovernanceSummary } from '../../core/auth/governance.service.js';
+import { checkGovernanceAdminMfa, getGovernanceSummary } from '../../core/auth/governance.service.js';
 import {
   canonicalJsonStringify,
   sha256Hex,
@@ -20,6 +20,7 @@ import {
   verifyPayloadEd25519,
 } from '../../core/secrets/crypto.service.js';
 import { AdControlsService } from '../ad-controls/ad-controls.service.js';
+import { authenticateSdkGame } from '../shared/sdk-auth.js';
 import {
   buildPlacementPayloadMap,
   buildUnityAdsConfigSection,
@@ -41,6 +42,7 @@ export class RemoteConfigError extends Error {
       | 'VALIDATION_ERROR'
       | 'FORBIDDEN'
       | 'SELF_APPROVAL_BLOCKED'
+      | 'MFA_REQUIRED_BY_GOVERNANCE'
       | 'SIGNING_KEY_NOT_CONFIGURED'
       | 'APPROVAL_REQUIRED'
       | 'NO_PUBLISHED_CONFIG'
@@ -677,12 +679,20 @@ export class RemoteConfigService {
     input: ReviewApprovalInput,
     actor: RemoteConfigActor,
   ) {
-    let blockedSelfApprovalMeta: {
-      approvalId: string;
-      entityType: string;
-      mode: string;
-      activeApproverCount: number;
-    } | null = null;
+    let blockedReason:
+      | {
+          type: 'SELF_APPROVAL';
+          approvalId: string;
+          entityType: string;
+          mode: string;
+          activeApproverCount: number;
+        }
+      | {
+          type: 'MFA_REQUIRED';
+          approvalId: string;
+          entityType: string;
+        }
+      | null = null;
 
     const txResult = await this.prisma.$transaction(async (tx) => {
       const approval = await tx.approvalRequest.findUnique({
@@ -699,16 +709,29 @@ export class RemoteConfigService {
         );
       }
 
-      if (input.decision === 'APPROVED' && approval.requestedByUserId === actor.userId) {
-        const governance = await getGovernanceSummary(tx);
-        if (governance.dualOperatorEnforcedNow) {
-          blockedSelfApprovalMeta = {
+      if (input.decision === 'APPROVED') {
+        const mfaCheck = await checkGovernanceAdminMfa(tx, actor.userId);
+        if (!mfaCheck.allowed) {
+          blockedReason = {
+            type: 'MFA_REQUIRED',
             approvalId: approval.id,
             entityType: approval.entityType,
-            mode: governance.dualOperatorMode,
-            activeApproverCount: governance.activeApproverCount,
           };
           return null;
+        }
+
+        if (approval.requestedByUserId === actor.userId) {
+          const governance = await getGovernanceSummary(tx);
+          if (governance.dualOperatorEnforcedNow) {
+            blockedReason = {
+              type: 'SELF_APPROVAL',
+              approvalId: approval.id,
+              entityType: approval.entityType,
+              mode: governance.dualOperatorMode,
+              activeApproverCount: governance.activeApproverCount,
+            };
+            return null;
+          }
         }
       }
 
@@ -782,28 +805,57 @@ export class RemoteConfigService {
       };
     });
 
-    if (blockedSelfApprovalMeta) {
-      const meta = blockedSelfApprovalMeta as {
-        approvalId: string;
-        entityType: string;
-        mode: string;
-        activeApproverCount: number;
-      };
+    if (blockedReason) {
+      const reason = blockedReason as
+        | {
+            type: 'SELF_APPROVAL';
+            approvalId: string;
+            entityType: string;
+            mode: string;
+            activeApproverCount: number;
+          }
+        | {
+            type: 'MFA_REQUIRED';
+            approvalId: string;
+            entityType: string;
+          };
+      if (reason.type === 'MFA_REQUIRED') {
+        await recordAuditEvent(this.prisma, {
+          actorUserId: actor.userId,
+          actorEmail: actor.email,
+          action: 'APPROVAL_MFA_REQUIRED_BLOCKED',
+          resourceType: 'ApprovalRequest',
+          resourceId: reason.approvalId,
+          ipAddress: actor.ipAddress,
+          userAgent: actor.userAgent,
+          status: 'DENIED',
+          metadata: { entityType: reason.entityType },
+        });
+        throw new RemoteConfigError(
+          'MFA_REQUIRED_BY_GOVERNANCE',
+          403,
+          'Organization governance requires TOTP MFA enabled on your account before approving requests. Enable 2-Step Verification in Settings -> Security.',
+        );
+      }
       await recordAuditEvent(this.prisma, {
         actorUserId: actor.userId,
         actorEmail: actor.email,
         action: 'APPROVAL_SELF_APPROVAL_BLOCKED',
         resourceType: 'ApprovalRequest',
-        resourceId: meta.approvalId,
+        resourceId: reason.approvalId,
         ipAddress: actor.ipAddress,
         userAgent: actor.userAgent,
         status: 'DENIED',
-        metadata: meta,
+        metadata: {
+          entityType: reason.entityType,
+          mode: reason.mode,
+          activeApproverCount: reason.activeApproverCount,
+        },
       });
       throw new RemoteConfigError(
         'SELF_APPROVAL_BLOCKED',
         403,
-        `Dual-operator approval policy (${meta.mode}) prohibits approving your own request when ${meta.activeApproverCount} approver(s) are active or enforcement is locked ON. Ask a second authorized administrator to approve.`,
+        `Dual-operator approval policy (${reason.mode}) prohibits approving your own request when ${reason.activeApproverCount} approver(s) are active or enforcement is locked ON. Ask a second authorized administrator to approve.`,
       );
     }
 
@@ -817,6 +869,24 @@ export class RemoteConfigService {
     callerPermissions: readonly string[],
   ) {
     const keys = this.assertSigningKeysConfigured();
+    const mfaCheck = await checkGovernanceAdminMfa(this.prisma, actor.userId);
+    if (!mfaCheck.allowed) {
+      await recordAuditEvent(this.prisma, {
+        actorUserId: actor.userId,
+        actorEmail: actor.email,
+        action: 'REMOTE_CONFIG_PUBLISH_MFA_BLOCKED',
+        resourceType: 'RemoteConfigVersion',
+        resourceId: versionId,
+        ipAddress: actor.ipAddress,
+        userAgent: actor.userAgent,
+        status: 'DENIED',
+      });
+      throw new RemoteConfigError(
+        'MFA_REQUIRED_BY_GOVERNANCE',
+        403,
+        'Organization governance requires TOTP MFA enabled on your account before publishing live remote configurations.',
+      );
+    }
 
     return this.prisma.$transaction(async (tx) => {
       const version = await tx.remoteConfigVersion.findUnique({
@@ -1048,23 +1118,8 @@ export class RemoteConfigService {
     });
   }
 
-  private async authenticateSdkGame(gameKey: string, sdkKeyHeader: string | undefined) {
-    const game = await this.prisma.game.findUnique({ where: { gameKey } });
-    if (!game) {
-      throw new RemoteConfigError('NOT_FOUND', 404, 'Unknown gameKey.');
-    }
-    if (!sdkKeyHeader || !game.sdkClientKeyHash) {
-      throw new RemoteConfigError('UNAUTHORIZED', 401, 'Invalid or missing SDK client key.');
-    }
-    const providedHash = sha256Hex(sdkKeyHeader);
-    if (!timingSafeEqualStrings(providedHash, game.sdkClientKeyHash)) {
-      throw new RemoteConfigError('UNAUTHORIZED', 401, 'Invalid SDK client key.');
-    }
-    return game;
-  }
-
   async getPublishedConfigForSdk(gameKey: string, sdkKeyHeader: string | undefined) {
-    const game = await this.authenticateSdkGame(gameKey, sdkKeyHeader);
+    const game = await authenticateSdkGame(this.prisma, gameKey, sdkKeyHeader);
 
     const published = await this.prisma.remoteConfigVersion.findFirst({
       where: { gameId: game.id, status: 'PUBLISHED' },
@@ -1110,7 +1165,7 @@ export class RemoteConfigService {
     input: SdkConfigAckInput,
     ipAddress?: string,
   ) {
-    const game = await this.authenticateSdkGame(gameKey, sdkKeyHeader);
+    const game = await authenticateSdkGame(this.prisma, gameKey, sdkKeyHeader);
     const now = new Date();
     const deviceIdHash = /^[a-f0-9]{64}$/i.test(input.deviceIdHash)
       ? input.deviceIdHash.toLowerCase()
