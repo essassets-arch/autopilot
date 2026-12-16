@@ -207,15 +207,17 @@ export class Ga4AnalyticsClient {
         rawDate.length === 8
           ? `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}`
           : rawDate;
-      const country = (row.dimensionValues?.[1]?.value ?? '').toUpperCase().slice(0, 8);
-      const os = (row.dimensionValues?.[2]?.value ?? '').toUpperCase().slice(0, 32);
+      const rawCountry = (row.dimensionValues?.[1]?.value ?? '').trim().toUpperCase();
+      const rawOs = (row.dimensionValues?.[2]?.value ?? '').trim().toUpperCase();
+      const country = rawCountry === '(NOT SET)' || rawCountry === 'ZZ' ? '' : rawCountry.slice(0, 8);
+      const os = rawOs === '(NOT SET)' ? '' : rawOs.slice(0, 32);
       const activeUsers = Number(row.metricValues?.[0]?.value ?? '0') || 0;
       const newUsers = Number(row.metricValues?.[1]?.value ?? '0') || 0;
       if (isoDate) {
         out.push({
           date: isoDate,
-          countryCode: country === '(NOT SET)' ? '' : country,
-          platform: os === '(NOT SET)' ? '' : os,
+          countryCode: country,
+          platform: os,
           activeUsers,
           newUsers,
         });

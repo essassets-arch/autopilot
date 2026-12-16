@@ -220,12 +220,36 @@ export async function registerAdMobRoutes(
       preHandler: [guards.authenticateSession, guards.requirePermission(PERMISSIONS.PUBLISHER_ADMOB_READ)],
     },
     async (request) => {
-      const q = request.query as { gameId?: string; adMobAppId?: string; search?: string };
+      const q = request.query as {
+        gameId?: string;
+        adMobAppId?: string;
+        search?: string;
+        statusFilter?: 'ALL' | 'UNMAPPED' | 'ZERO_IMPRESSIONS' | 'ACTIVE_DELIVERY' | 'UNUSED' | 'MAPPED';
+      };
       return adMobService.listAdUnits({
         gameId: q.gameId || undefined,
         adMobAppId: q.adMobAppId || undefined,
         search: q.search || undefined,
+        statusFilter: q.statusFilter || undefined,
       });
+    },
+  );
+
+  app.get(
+    '/api/v1/publisher/admob/ad-units/:adUnitId',
+    {
+      preHandler: [guards.authenticateSession, guards.requirePermission(PERMISSIONS.PUBLISHER_ADMOB_READ)],
+    },
+    async (request, reply) => {
+      const params = AdUnitIdParamSchema.safeParse(request.params);
+      if (!params.success) {
+        return reply.code(400).send({ code: 'VALIDATION_ERROR', message: 'Invalid adUnitId.' });
+      }
+      const unit = await adMobService.getAdUnitById(params.data.adUnitId);
+      if (!unit) {
+        return reply.code(404).send({ code: 'NOT_FOUND', message: 'Ad unit not found.' });
+      }
+      return unit;
     },
   );
 
@@ -308,16 +332,23 @@ export async function registerAdMobRoutes(
         });
       }
       const principal = request.principal!;
-      const mapped = await adMobService.mapAdUnitToPlacement(params.data.adUnitId, parsed.data, {
-        userId: principal.userId,
-        email: principal.email,
-        ipAddress: request.ip,
-        userAgent: request.headers['user-agent'],
-      });
-      if (!mapped) {
-        return reply.code(404).send({ code: 'NOT_FOUND', message: 'Ad unit or ESS game not found.' });
+      try {
+        const mapped = await adMobService.mapAdUnitToPlacement(params.data.adUnitId, parsed.data, {
+          userId: principal.userId,
+          email: principal.email,
+          ipAddress: request.ip,
+          userAgent: request.headers['user-agent'],
+        });
+        if (!mapped) {
+          return reply.code(404).send({ code: 'NOT_FOUND', message: 'Ad unit or ESS game not found.' });
+        }
+        return mapped;
+      } catch (err) {
+        if (err instanceof Error && err.name === 'FORMAT_MISMATCH') {
+          return reply.code(409).send({ code: 'FORMAT_MISMATCH', message: err.message });
+        }
+        throw err;
       }
-      return mapped;
     },
   );
 

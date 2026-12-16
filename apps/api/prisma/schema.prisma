@@ -155,15 +155,99 @@ enum KillSwitchAction {
   DEACTIVATE
 }
 
+enum CurrencyType {
+  COINS
+  GEMS
+  GOLDEN_KEYS
+}
+
+enum LedgerTxType {
+  ADMIN_GRANT
+  ADMIN_DEDUCT
+  MATCH_REWARD
+  MATCH_ENTRY
+  AD_REWARD
+  IAP_PURCHASE
+  REFUND
+  DAILY_STREAK
+  CHEST_OPEN
+  REVERSAL
+}
+
+enum BanScope {
+  PLAYER
+  DEVICE_HASH
+  IP_HASH
+}
+
+enum BanStatus {
+  ACTIVE
+  EXPIRED
+  REVOKED
+}
+
+enum ChatReportStatus {
+  PENDING
+  MUTED
+  SHADOW_MUTED
+  BANNED
+  DISMISSED
+}
+
+enum ModerationAction {
+  NONE
+  WARN
+  MUTE
+  SHADOW_MUTE
+  BAN
+  DISMISS
+}
+
+enum ServerPodStatus {
+  HEALTHY
+  DEGRADED
+  UNRESPONSIVE
+  DRAINING
+  OFFLINE
+}
+
+enum LiveTableStatus {
+  WAITING
+  ACTIVE
+  FINISHED
+  ABORTED
+}
+
+enum AabGateStatus {
+  PASSED
+  FAILED
+  BLOCKED
+  WARNING
+}
+
+enum SocialLoginProvider {
+  GOOGLE
+  APPLE
+  FACEBOOK
+  PHONE
+  GUEST
+  CUSTOM
+}
+
 model User {
   id           String     @id @default(uuid()) @db.Uuid
   email        String     @unique @db.VarChar(254)
   name         String     @db.VarChar(120)
   passwordHash String
-  status       UserStatus @default(ACTIVE)
-  lastLoginAt  DateTime?
-  createdAt    DateTime   @default(now())
-  updatedAt    DateTime   @updatedAt
+  status                 UserStatus @default(ACTIVE)
+  lastLoginAt            DateTime?
+  mfaEnabled             Boolean    @default(false)
+  mfaSecretEncrypted     String?    @db.Text
+  mfaKeyVersion          String?    @db.VarChar(16)
+  mfaBackupCodesHashJson Json?
+  mfaEnrolledAt          DateTime?
+  createdAt              DateTime   @default(now())
+  updatedAt              DateTime   @updatedAt
 
   userRoles               UserRole[]
   sessions                UserSession[]
@@ -181,7 +265,18 @@ model User {
   requestedApprovals      ApprovalRequest[]    @relation("ApprovalRequestedBy")
   reviewedApprovals       ApprovalRequest[]    @relation("ApprovalReviewedBy")
   killSwitchEvents        KillSwitchEvent[]    @relation("KillSwitchActor")
-  auditLogs               AuditLog[]
+  walletLedgerActors      WalletLedgerEntry[]  @relation("WalletLedgerActor")
+  issuedBans              BanRecord[]          @relation("BanIssuedBy")
+  revokedBans             BanRecord[]          @relation("BanRevokedBy")
+  resolvedChatReports     ChatModerationReport[] @relation("ChatReportResolvedBy")
+  checkedAabGates         PreAabReleaseGate[]  @relation("PreAabGateCheckedBy")
+  createdAdMobAdUnits     AdMobAdUnit[]        @relation("AdMobAdUnitCreatedBy")
+  unityAdsConnections     UnityAdsConnection[] @relation("UnityAdsConnectedBy")
+  createdAlertRules         AlertRule[]            @relation("AlertRuleCreatedBy")
+  acknowledgedAlerts        NotificationEvent[]    @relation("AlertAckedBy")
+  updatedGovernancePolicies GovernancePolicy[]     @relation("GovernanceUpdatedBy")
+  createdScheduledReports   ScheduledReport[]      @relation("ScheduledReportCreatedBy")
+  auditLogs                 AuditLog[]
 
   @@index([status])
 }
@@ -258,6 +353,7 @@ model Game {
   environment          GameEnvironment @default(PRODUCTION)
   status               GameStatus      @default(ACTIVE)
   unityVersion         String?         @db.VarChar(40)
+  iconUrl              String?         @db.VarChar(512)
   sdkClientKeyHash     String?         @db.VarChar(128)
   lastHeartbeatAt      DateTime?
   lastConfigAckVersion BigInt?
@@ -276,6 +372,22 @@ model Game {
   playAppLink          PlayAppLink?
   rewardTransactions   RewardTransaction[]
   killSwitchEvents     KillSwitchEvent[]
+  serverPods           GameServerPod[]
+  liveTableSessions    LiveTableSession[]
+  matchStatsDaily      GameMatchStatDaily[]
+  subscriptionPlans    SubscriptionPlanMetric[]
+  players              PlayerProfile[]
+  playerWallets        PlayerWallet[]
+  walletLedgerEntries  WalletLedgerEntry[]
+  banRecords           BanRecord[]
+  chatReports          ChatModerationReport[]
+  preAabReleaseGates   PreAabReleaseGate[]
+  unityAdsApps         UnityAdsApp[]
+  unityAdsDailyMetrics UnityAdsDailyMetric[]
+  alertRules           AlertRule[]
+  notificationEvents   NotificationEvent[]
+  revenueReconciliations RevenueReconciliation[]
+  scheduledReports     ScheduledReport[]
   syncJobRuns          SyncJobRun[]
   auditLogs            AuditLog[]
 
@@ -290,6 +402,7 @@ model PublisherGameProfile {
   adMobReady          Boolean                 @default(false)
   playReady           Boolean                 @default(false)
   analyticsReady      Boolean                 @default(false)
+  unityAdsReady       Boolean                 @default(false)
   ga4PropertyId       String?                 @db.VarChar(64)
   lastSyncedAt        DateTime?
   notes               String?                 @db.Text
@@ -368,22 +481,26 @@ model AdMobApp {
 }
 
 model AdMobAdUnit {
-  id             String    @id @default(uuid()) @db.Uuid
-  adMobAccountId String    @db.Uuid
-  adMobAppId     String    @db.Uuid
-  googleAdUnitId String    @unique @db.VarChar(128)
-  resourceName   String    @unique @db.VarChar(255)
-  displayName    String    @db.VarChar(160)
-  adFormat       AdFormat
-  adTypes        String[]
-  rewardItem     String?   @db.VarChar(120)
-  rewardAmount   Int?
-  lastSyncedAt   DateTime?
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  id                   String    @id @default(uuid()) @db.Uuid
+  adMobAccountId       String    @db.Uuid
+  adMobAppId           String    @db.Uuid
+  googleAdUnitId       String    @unique @db.VarChar(128)
+  resourceName         String    @unique @db.VarChar(255)
+  displayName          String    @db.VarChar(160)
+  adFormat             AdFormat
+  adTypes              String[]
+  rewardItem           String?   @db.VarChar(120)
+  rewardAmount         Int?
+  description          String?   @db.Text
+  googleCreationStatus String    @default("SYNCED") @db.VarChar(32)
+  createdByUserId      String?   @db.Uuid
+  lastSyncedAt         DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
 
   adMobAccount      AdMobAccount         @relation(fields: [adMobAccountId], references: [id], onDelete: Restrict)
   adMobApp          AdMobApp             @relation(fields: [adMobAppId], references: [id], onDelete: Restrict)
+  createdByUser     User?                @relation("AdMobAdUnitCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
   placementMappings AdPlacementMapping[]
   dailyMetrics      AdMobDailyMetric[]
 
@@ -485,6 +602,7 @@ model GameAdPolicy {
   excludePremiumUsers        Boolean           @default(true)
   requireConsent             Boolean           @default(true)
   customRules                Json?
+  liveOpsConfig              Json?
   updatedByUserId            String?           @db.Uuid
   createdAt                  DateTime          @default(now())
   updatedAt                  DateTime          @updatedAt
@@ -610,9 +728,10 @@ model PlayAppLink {
 
   game         Game              @relation(fields: [gameId], references: [id], onDelete: Restrict)
   connection   GoogleConnection  @relation(fields: [connectionId], references: [id], onDelete: Restrict)
-  releases     PlayReleaseEdit[]
-  reviews      PlayReview[]
-  vitalsDaily  PlayVitalsDaily[]
+  releases       PlayReleaseEdit[]
+  reviews        PlayReview[]
+  vitalsDaily    PlayVitalsDaily[]
+  trackSnapshots PlayTrackSnapshot[]
 }
 
 model PlayReleaseEdit {
@@ -797,4 +916,552 @@ model KillSwitchEvent {
   @@index([createdAt])
   @@index([scope, createdAt])
   @@index([targetGameId, createdAt])
+}
+
+model GameServerPod {
+  id              String          @id @default(uuid()) @db.Uuid
+  gameId          String          @db.Uuid
+  podKey          String          @db.VarChar(120)
+  region          String          @default("ap-south-1") @db.VarChar(64)
+  status          ServerPodStatus @default(HEALTHY)
+  activePlayers   Int             @default(0)
+  activeTables    Int             @default(0)
+  cpuPercent      Decimal?        @db.Decimal(5, 2)
+  memoryPercent   Decimal?        @db.Decimal(5, 2)
+  latencyMs       Int?
+  appVersion      String?         @db.VarChar(32)
+  lastHeartbeatAt DateTime        @default(now())
+  metadata        Json?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  game       Game               @relation(fields: [gameId], references: [id], onDelete: Restrict)
+  liveTables LiveTableSession[]
+
+  @@unique([gameId, podKey])
+  @@index([status, lastHeartbeatAt])
+}
+
+model LiveTableSession {
+  id          String          @id @default(uuid()) @db.Uuid
+  gameId      String          @db.Uuid
+  podId       String?         @db.Uuid
+  tableKey    String          @db.VarChar(120)
+  modeKey     String          @default("classic") @db.VarChar(64)
+  status      LiveTableStatus @default(ACTIVE)
+  playerCount Int             @default(0)
+  maxPlayers  Int             @default(4)
+  startedAt   DateTime        @default(now())
+  endedAt     DateTime?
+  updatedAt   DateTime        @updatedAt
+
+  game Game           @relation(fields: [gameId], references: [id], onDelete: Restrict)
+  pod  GameServerPod? @relation(fields: [podId], references: [id], onDelete: SetNull)
+
+  @@unique([gameId, tableKey])
+  @@index([gameId, status, updatedAt])
+}
+
+model GameMatchStatDaily {
+  id               String   @id @default(uuid()) @db.Uuid
+  gameId           String   @db.Uuid
+  date             DateTime @db.Date
+  downloads        Int      @default(0)
+  matchesPlayed    Int      @default(0)
+  adsWatched       Int      @default(0)
+  activePlayers    Int      @default(0)
+  socialLoginsJson Json?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  game Game @relation(fields: [gameId], references: [id], onDelete: Restrict)
+
+  @@unique([gameId, date])
+  @@index([date])
+}
+
+model SubscriptionPlanMetric {
+  id                String   @id @default(uuid()) @db.Uuid
+  gameId            String   @db.Uuid
+  planKey           String   @db.VarChar(64)
+  planName          String   @db.VarChar(120)
+  currencyCode      String   @default("USD") @db.VarChar(8)
+  activeSubscribers Int      @default(0)
+  mrrMinorUnits     BigInt   @default(0)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  game Game @relation(fields: [gameId], references: [id], onDelete: Restrict)
+
+  @@unique([gameId, planKey])
+  @@index([gameId])
+}
+
+model PlayerProfile {
+  id               String              @id @default(uuid()) @db.Uuid
+  gameId           String              @db.Uuid
+  externalPlayerId String              @db.VarChar(128)
+  displayName      String              @db.VarChar(120)
+  loginProvider    SocialLoginProvider @default(GUEST)
+  countryCode      String?             @db.VarChar(8)
+  level            Int                 @default(1)
+  trophies         Int                 @default(0)
+  ranking          Int?
+  appVersion       String?             @db.VarChar(32)
+  lastDeviceHash   String?             @db.VarChar(128)
+  lastIpHash       String?             @db.VarChar(128)
+  isMutedUntil     DateTime?
+  isShadowMuted    Boolean             @default(false)
+  lastSeenAt       DateTime            @default(now())
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  game          Game                   @relation(fields: [gameId], references: [id], onDelete: Restrict)
+  wallets       PlayerWallet[]
+  ledgerEntries WalletLedgerEntry[]
+  bans          BanRecord[]
+  chatReports   ChatModerationReport[]
+
+  @@unique([gameId, externalPlayerId])
+  @@index([gameId, level, trophies])
+  @@index([lastSeenAt])
+}
+
+model PlayerWallet {
+  id                String   @id @default(uuid()) @db.Uuid
+  playerId          String   @db.Uuid
+  gameId            String   @db.Uuid
+  coinsBalance      BigInt   @default(0)
+  gemsBalance       BigInt   @default(0)
+  goldenKeysBalance BigInt   @default(0)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  player PlayerProfile @relation(fields: [playerId], references: [id], onDelete: Restrict)
+  game   Game          @relation(fields: [gameId], references: [id], onDelete: Restrict)
+
+  @@unique([playerId, gameId])
+  @@index([gameId])
+}
+
+model WalletLedgerEntry {
+  id             String       @id @default(uuid()) @db.Uuid
+  playerId       String       @db.Uuid
+  gameId         String       @db.Uuid
+  currencyType   CurrencyType
+  txType         LedgerTxType
+  amountDelta    BigInt
+  balanceAfter   BigInt
+  reason         String       @db.Text
+  idempotencyKey String       @unique @db.VarChar(160)
+  actorUserId    String?      @db.Uuid
+  metadata       Json?
+  createdAt      DateTime     @default(now())
+
+  player    PlayerProfile @relation(fields: [playerId], references: [id], onDelete: Restrict)
+  game      Game          @relation(fields: [gameId], references: [id], onDelete: Restrict)
+  actorUser User?         @relation("WalletLedgerActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([gameId, createdAt])
+  @@index([playerId, createdAt])
+  @@index([currencyType, txType, createdAt])
+}
+
+model BanRecord {
+  id                  String    @id @default(uuid()) @db.Uuid
+  gameId              String?   @db.Uuid
+  playerId            String?   @db.Uuid
+  scope               BanScope
+  status              BanStatus @default(ACTIVE)
+  targetValueHash     String    @db.VarChar(128)
+  targetDisplayMasked String    @db.VarChar(120)
+  reason              String    @db.Text
+  expiresAt           DateTime?
+  issuedByUserId      String?   @db.Uuid
+  revokedByUserId     String?   @db.Uuid
+  revokedAt           DateTime?
+  revokeReason        String?   @db.Text
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  game          Game?          @relation(fields: [gameId], references: [id], onDelete: SetNull)
+  player        PlayerProfile? @relation(fields: [playerId], references: [id], onDelete: SetNull)
+  issuedByUser  User?          @relation("BanIssuedBy", fields: [issuedByUserId], references: [id], onDelete: SetNull)
+  revokedByUser User?          @relation("BanRevokedBy", fields: [revokedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([scope, targetValueHash, status])
+  @@index([gameId, status, createdAt])
+}
+
+model ChatModerationReport {
+  id                 String           @id @default(uuid()) @db.Uuid
+  gameId             String           @db.Uuid
+  playerId           String?          @db.Uuid
+  reporterPlayerId   String           @db.VarChar(128)
+  reportedPlayerId   String           @db.VarChar(128)
+  reportedPlayerName String?          @db.VarChar(120)
+  tableKey           String?          @db.VarChar(120)
+  messageText        String           @db.Text
+  reportReason       String           @db.VarChar(240)
+  chatContextJson    Json?
+  status             ChatReportStatus @default(PENDING)
+  actionTaken        ModerationAction @default(NONE)
+  resolutionNotes    String?          @db.Text
+  resolvedByUserId   String?          @db.Uuid
+  resolvedAt         DateTime?
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  game           Game           @relation(fields: [gameId], references: [id], onDelete: Restrict)
+  player         PlayerProfile? @relation(fields: [playerId], references: [id], onDelete: SetNull)
+  resolvedByUser User?          @relation("ChatReportResolvedBy", fields: [resolvedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@index([gameId, status, createdAt])
+}
+
+model PreAabReleaseGate {
+  id              String        @id @default(uuid()) @db.Uuid
+  gameId          String        @db.Uuid
+  track           String        @db.VarChar(32)
+  versionCode     Int
+  versionName     String        @db.VarChar(64)
+  aabSizeBytes    BigInt
+  status          AabGateStatus
+  checksJson      Json
+  blockingReasons String[]
+  releaseBlocked  Boolean       @default(false)
+  checkedByUserId String?       @db.Uuid
+  notes           String?       @db.Text
+  createdAt       DateTime      @default(now())
+
+  game          Game  @relation(fields: [gameId], references: [id], onDelete: Restrict)
+  checkedByUser User? @relation("PreAabGateCheckedBy", fields: [checkedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([gameId, createdAt])
+  @@index([status, createdAt])
+}
+
+enum UnityAdsFormat {
+  BANNER
+  INTERSTITIAL
+  REWARDED
+  NATIVE
+  REWARDED_OFFERS
+}
+
+enum UnityAdsPlacementStatus {
+  ACTIVE
+  PAUSED
+  ARCHIVED
+}
+
+model UnityAdsConnection {
+  id                   String           @id @default(uuid()) @db.Uuid
+  organizationId       String           @unique @db.VarChar(64)
+  organizationName     String?          @db.VarChar(160)
+  serviceAccountKeyId  String?          @db.VarChar(160)
+  encryptedCredentials String           @db.Text
+  encryptionKeyVersion String           @default("v1") @db.VarChar(32)
+  hasManageCredentials Boolean          @default(false)
+  hasStatsApiKey       Boolean          @default(false)
+  status               ConnectionStatus @default(CONNECTED)
+  connectedByUserId    String           @db.Uuid
+  lastVerifiedAt       DateTime?
+  lastSyncedAt         DateTime?
+  lastStatsSyncedAt    DateTime?
+  lastErrorCode        String?          @db.VarChar(64)
+  lastErrorMessage     String?          @db.Text
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
+
+  connectedByUser User                  @relation("UnityAdsConnectedBy", fields: [connectedByUserId], references: [id], onDelete: Restrict)
+  apps            UnityAdsApp[]
+  dailyMetrics    UnityAdsDailyMetric[]
+  syncRuns        UnityAdsSyncRun[]
+
+  @@index([status])
+}
+
+model UnityAdsApp {
+  id               String    @id @default(uuid()) @db.Uuid
+  connectionId     String    @db.Uuid
+  gameId           String?   @db.Uuid
+  unityAppId       String    @unique @db.VarChar(64)
+  unityProjectId   String?   @db.VarChar(64)
+  unityGameId      String?   @db.VarChar(32)
+  displayName      String    @db.VarChar(160)
+  platform         String    @db.VarChar(32)
+  store            String?   @db.VarChar(40)
+  storeId          String?   @db.VarChar(255)
+  testMode         String?   @db.VarChar(24)
+  kidsSettings     Boolean   @default(false)
+  coppa            Boolean?
+  mixedAudience    Boolean?
+  lastSyncedAt     DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  connection   UnityAdsConnection    @relation(fields: [connectionId], references: [id], onDelete: Restrict)
+  game         Game?                 @relation(fields: [gameId], references: [id], onDelete: SetNull)
+  placements   UnityAdsPlacement[]
+  dailyMetrics UnityAdsDailyMetric[]
+
+  @@index([gameId])
+  @@index([connectionId, unityGameId])
+  @@index([storeId])
+}
+
+model UnityAdsPlacement {
+  id                   String                  @id @default(uuid()) @db.Uuid
+  unityAdsAppId        String                  @db.Uuid
+  unityPlacementUuid   String                  @unique @db.VarChar(64)
+  placementKey         String                  @db.VarChar(120)
+  displayName          String                  @db.VarChar(160)
+  adFormat             UnityAdsFormat
+  status               UnityAdsPlacementStatus @default(ACTIVE)
+  bannerRefreshRateSec Int?
+  rawConfig            Json?
+  archivedAt           DateTime?
+  lastSyncedAt         DateTime?
+  createdAt            DateTime                @default(now())
+  updatedAt            DateTime                @updatedAt
+
+  unityAdsApp UnityAdsApp @relation(fields: [unityAdsAppId], references: [id], onDelete: Cascade)
+
+  @@unique([unityAdsAppId, placementKey])
+  @@index([unityAdsAppId, adFormat, status])
+}
+
+model UnityAdsDailyMetric {
+  id                     String   @id @default(uuid()) @db.Uuid
+  connectionId           String   @db.Uuid
+  gameId                 String?  @db.Uuid
+  unityAdsAppId          String?  @db.Uuid
+  reportDate             DateTime @db.Date
+  unityGameId            String   @default("") @db.VarChar(32)
+  countryCode            String   @default("") @db.VarChar(8)
+  platform               String   @default("") @db.VarChar(32)
+  placementKey           String   @default("") @db.VarChar(120)
+  dimensionHash          String   @db.VarChar(64)
+  estimatedRevenueMicros BigInt   @default(0)
+  adRequests             BigInt   @default(0)
+  availableCount         BigInt   @default(0)
+  starts                 BigInt   @default(0)
+  views                  BigInt   @default(0)
+  syncedAt               DateTime @default(now())
+
+  connection  UnityAdsConnection @relation(fields: [connectionId], references: [id], onDelete: Restrict)
+  game        Game?              @relation(fields: [gameId], references: [id], onDelete: SetNull)
+  unityAdsApp UnityAdsApp?       @relation(fields: [unityAdsAppId], references: [id], onDelete: SetNull)
+
+  @@unique([connectionId, reportDate, dimensionHash])
+  @@index([gameId, reportDate])
+  @@index([reportDate])
+}
+
+model UnityAdsSyncRun {
+  id                   String        @id @default(uuid()) @db.Uuid
+  unityAdsConnectionId String?       @db.Uuid
+  jobType              String        @db.VarChar(80)
+  status               SyncJobStatus @default(RUNNING)
+  rowsProcessed        Int           @default(0)
+  errorCode            String?       @db.VarChar(64)
+  errorMessage         String?       @db.Text
+  startedAt            DateTime      @default(now())
+  finishedAt           DateTime?
+
+  connection UnityAdsConnection? @relation(fields: [unityAdsConnectionId], references: [id], onDelete: SetNull)
+
+  @@index([status, startedAt])
+}
+
+enum AlertMetricType {
+  REVENUE_DROP_PCT
+  ZERO_IMPRESSIONS_HOURS
+  ADMOB_DISCONNECTED
+  UNITY_ADS_SYNC_ERROR
+  PLAY_SYNC_ERROR
+  SYNC_DELAYED_HOURS
+  GAME_HEARTBEAT_STALE_HOURS
+  CONFIG_ACK_REJECTION_COUNT
+  CRASH_RATE_PPM
+  ANR_RATE_PPM
+}
+
+enum AlertSeverity {
+  CRITICAL
+  HIGH
+  MEDIUM
+  INFO
+}
+
+enum NotificationStatus {
+  ACTIVE
+  ACKNOWLEDGED
+  RESOLVED
+}
+
+model PlayTrackSnapshot {
+  id                String   @id @default(uuid()) @db.Uuid
+  playAppLinkId     String   @db.Uuid
+  track             String   @db.VarChar(64)
+  releaseName       String?  @db.VarChar(160)
+  status            String?  @db.VarChar(48)
+  versionCodesJson  Json
+  latestVersionCode BigInt?
+  userFraction      Float?
+  releaseNotesJson  Json?
+  syncedAt          DateTime @default(now())
+
+  playAppLink PlayAppLink @relation(fields: [playAppLinkId], references: [id], onDelete: Cascade)
+
+  @@unique([playAppLinkId, track])
+  @@index([track, status])
+}
+
+model AlertRule {
+  id               String          @id @default(uuid()) @db.Uuid
+  ruleKey          String          @unique @db.VarChar(80)
+  name             String          @db.VarChar(160)
+  description      String?         @db.Text
+  metricType       AlertMetricType
+  severity         AlertSeverity   @default(HIGH)
+  gameId           String?         @db.Uuid
+  thresholdNumeric Float
+  lookbackHours    Int             @default(24)
+  cooldownMinutes  Int             @default(180)
+  isEnabled        Boolean         @default(true)
+  isSystem         Boolean         @default(false)
+  createdByUserId  String?         @db.Uuid
+  lastEvaluatedAt  DateTime?
+  lastTriggeredAt  DateTime?
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  game          Game?               @relation(fields: [gameId], references: [id], onDelete: SetNull)
+  createdByUser User?               @relation("AlertRuleCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  events        NotificationEvent[]
+
+  @@index([isEnabled, metricType])
+  @@index([gameId])
+}
+
+model NotificationEvent {
+  id                   String             @id @default(uuid()) @db.Uuid
+  ruleId               String?            @db.Uuid
+  gameId               String?            @db.Uuid
+  provider             String?            @db.VarChar(32)
+  severity             AlertSeverity
+  status               NotificationStatus @default(ACTIVE)
+  dedupKey             String             @unique @db.VarChar(160)
+  title                String             @db.VarChar(200)
+  message              String             @db.Text
+  actionHref           String?            @db.VarChar(255)
+  evidenceJson         Json?
+  isRead               Boolean            @default(false)
+  readAt               DateTime?
+  acknowledgedByUserId String?            @db.Uuid
+  acknowledgedAt       DateTime?
+  resolvedAt           DateTime?
+  triggeredAt          DateTime           @default(now())
+
+  rule               AlertRule? @relation(fields: [ruleId], references: [id], onDelete: SetNull)
+  game               Game?      @relation(fields: [gameId], references: [id], onDelete: SetNull)
+  acknowledgedByUser User?      @relation("AlertAckedBy", fields: [acknowledgedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([status, isRead, triggeredAt])
+  @@index([severity, status])
+  @@index([gameId, status])
+}
+
+model RevenueReconciliation {
+  id                         String   @id @default(uuid()) @db.Uuid
+  gameId                     String?  @db.Uuid
+  reportDate                 DateTime @db.Date
+  scopeKey                   String   @db.VarChar(80)
+  adMobNetworkUsdMicros      BigInt   @default(0)
+  unityDirectUsdMicros       BigInt   @default(0)
+  adMobMediationUnityUsdMicros BigInt @default(0)
+  reconciledUsdMicros        BigInt   @default(0)
+  nonUsdTotalsJson           Json?
+  status                     String   @db.VarChar(48)
+  notes                      String?  @db.Text
+  computedAt                 DateTime @default(now())
+
+  game Game? @relation(fields: [gameId], references: [id], onDelete: SetNull)
+
+  @@unique([scopeKey, reportDate])
+  @@index([gameId, reportDate])
+}
+
+enum DualOperatorMode {
+  AUTO_WHEN_MULTI_ADMIN
+  ALWAYS_ENFORCE
+  DISABLED
+}
+
+enum ReportScheduleCadence {
+  DAILY
+  WEEKLY
+  MONTHLY
+}
+
+enum ScheduledReportRunStatus {
+  SUCCEEDED
+  FAILED
+}
+
+model GovernancePolicy {
+  id               String           @id @default(uuid()) @db.Uuid
+  singletonKey     String           @unique @default("GOVERNANCE") @db.VarChar(32)
+  dualOperatorMode DualOperatorMode @default(AUTO_WHEN_MULTI_ADMIN)
+  requireAdminMfa  Boolean          @default(false)
+  updatedByUserId  String?          @db.Uuid
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  updatedByUser User? @relation("GovernanceUpdatedBy", fields: [updatedByUserId], references: [id], onDelete: SetNull)
+}
+
+model ScheduledReport {
+  id              String                @id @default(uuid()) @db.Uuid
+  name            String                @db.VarChar(160)
+  scope           String                @db.VarChar(32)
+  format          String                @db.VarChar(16)
+  cadence         ReportScheduleCadence @default(WEEKLY)
+  datePreset      String                @db.VarChar(32)
+  gameId          String?               @db.Uuid
+  isEnabled       Boolean               @default(true)
+  recipientNote   String?               @db.VarChar(255)
+  nextRunAt       DateTime?
+  lastRunAt       DateTime?
+  createdByUserId String?               @db.Uuid
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+
+  game          Game?                @relation(fields: [gameId], references: [id], onDelete: SetNull)
+  createdByUser User?                @relation("ScheduledReportCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  runs          ScheduledReportRun[]
+
+  @@index([isEnabled, nextRunAt])
+  @@index([gameId])
+}
+
+model ScheduledReportRun {
+  id               String                   @id @default(uuid()) @db.Uuid
+  reportId         String                   @db.Uuid
+  status           ScheduledReportRunStatus @default(SUCCEEDED)
+  rowCount         Int                      @default(0)
+  fileName         String?                  @db.VarChar(200)
+  contentType      String?                  @db.VarChar(120)
+  payloadText      String?                  @db.Text
+  errorMessage     String?                  @db.Text
+  triggeredByEmail String?                  @db.VarChar(254)
+  startedAt        DateTime                 @default(now())
+  finishedAt       DateTime?
+
+  report ScheduledReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@index([reportId, startedAt])
 }

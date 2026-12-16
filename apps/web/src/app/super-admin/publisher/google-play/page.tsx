@@ -13,16 +13,47 @@ import {
   PermissionDeniedBlock,
 } from '@/components/shell/StateBlocks';
 import { StatusBadge } from '@/components/shell/StatusBadge';
+import {
+  PlayPortfolioPipeline,
+  type PlayPortfolioMatrixRow,
+} from '@/components/play/PlayPortfolioPipeline';
 import { apiRequest } from '@/lib/api-client';
 import { formatRelativeDate } from '@/lib/formatters';
 
 const PLAY_TABS = [
+  { id: 'portfolio', label: 'Portfolio & Pipeline' },
   { id: 'apps', label: 'Applications' },
   { id: 'releases', label: 'Releases' },
+  { id: 'aab-gates', label: 'Pre-AAB Release Gates' },
   { id: 'reviews', label: 'Reviews' },
   { id: 'purchases', label: 'Purchases & Subscriptions' },
   { id: 'vitals', label: 'Android Vitals' },
 ] as const;
+
+interface AabGateRow {
+  id: string;
+  gameId: string;
+  gameKey: string;
+  gameName: string;
+  packageName: string | null;
+  track: string;
+  versionCode: number;
+  versionName: string;
+  aabSizeMb: number;
+  status: string;
+  checks: Array<{
+    key: string;
+    label: string;
+    passed: boolean;
+    blocking: boolean;
+    detail: string;
+  }>;
+  blockingReasons: string[];
+  releaseBlocked: boolean;
+  checkedByEmail: string | null;
+  notes: string | null;
+  createdAt: string;
+}
 
 type PlayTab = (typeof PLAY_TABS)[number]['id'];
 
@@ -45,6 +76,7 @@ interface PlayOverviewPayload {
     connection: { id: string; googleAccountEmail: string; status: string };
     _count: { releases: number; reviews: number; vitalsDaily: number };
   }>;
+  portfolioMatrix?: PlayPortfolioMatrixRow[];
   eligibleAndroidGames: Array<{
     id: string;
     displayName: string;
@@ -119,8 +151,13 @@ function GooglePlayContent() {
   const canReply = hasPermission(PERMISSIONS.PUBLISHER_PLAY_REVIEW_REPLY);
   const canDraftRelease = hasPermission(PERMISSIONS.PUBLISHER_PLAY_RELEASE_MANAGE);
   const canPublishRelease = hasPermission(PERMISSIONS.PUBLISHER_PLAY_RELEASE_PUBLISH);
+  const canRunAabGate = hasPermission(PERMISSIONS.PUBLISHER_RELEASES_GATES);
 
-  const [tab, setTab] = useState<PlayTab>('apps');
+  const initialTabParam = searchParams.get('tab') as PlayTab | null;
+  const validInitialTab: PlayTab =
+    initialTabParam && PLAY_TABS.some((t) => t.id === initialTabParam) ? initialTabParam : 'portfolio';
+
+  const [tab, setTab] = useState<PlayTab>(validInitialTab);
   const [data, setData] = useState<PlayOverviewPayload | null>(null);
   const [selectedLinkId, setSelectedLinkId] = useState<string>('');
   const [loading, setLoading] = useState(true);
@@ -157,6 +194,16 @@ function GooglePlayContent() {
   const [verifyToken, setVerifyToken] = useState('');
   const [verifyAck, setVerifyAck] = useState(false);
   const [verifyingPurchase, setVerifyingPurchase] = useState(false);
+
+  // Pre-AAB Release Gates tab
+  const [aabGates, setAabGates] = useState<AabGateRow[]>([]);
+  const [gateGameId, setGateGameId] = useState('');
+  const [gateTrack, setGateTrack] = useState<PlayReleaseTrack>('production');
+  const [gateVersionCode, setGateVersionCode] = useState('10');
+  const [gateVersionName, setGateVersionName] = useState('1.0.10');
+  const [gateAabMb, setGateAabMb] = useState('64');
+  const [gateNotes, setGateNotes] = useState('');
+  const [evaluatingGate, setEvaluatingGate] = useState(false);
 
   const oauthParam = searchParams.get('oauth');
   const oauthReason = searchParams.get('reason');
@@ -206,8 +253,14 @@ function GooglePlayContent() {
     setLoading(true);
     setError(null);
     try {
-      const res = await apiRequest<PlayOverviewPayload>('/api/v1/publisher/play/overview');
+      const [res, gatesRes] = await Promise.all([
+        apiRequest<PlayOverviewPayload>('/api/v1/publisher/play/overview'),
+        apiRequest<{ items: AabGateRow[] }>('/api/v1/publisher/play/aab-gates?page=1&pageSize=25').catch(
+          () => ({ items: [] }),
+        ),
+      ]);
       setData(res);
+      setAabGates(gatesRes.items);
       const firstConn = res.connections.find((c) => c.status === 'CONNECTED');
       if (firstConn) {
         setLinkConnectionId((prev) => prev || firstConn.id);
@@ -215,6 +268,9 @@ function GooglePlayContent() {
       if (res.eligibleAndroidGames.length > 0) {
         setLinkGameId((prev) => prev || res.eligibleAndroidGames[0].id);
         setLinkPackageName((prev) => prev || res.eligibleAndroidGames[0].packageName);
+      }
+      if (res.linkedApps.length > 0) {
+        setGateGameId((prev) => prev || res.linkedApps[0].gameId);
       }
       const nextLinkId = selectedLinkId || res.linkedApps[0]?.id || '';
       if (nextLinkId) {
@@ -343,6 +399,37 @@ function GooglePlayContent() {
       setActionError(err instanceof Error ? err.message : 'Unable to prepare Play release edit');
     } finally {
       setCreatingDraft(false);
+    }
+  };
+
+  const handleEvaluateAabGate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!gateGameId) return;
+    setEvaluatingGate(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const bytes = Math.max(1, Math.round((Number(gateAabMb) || 1) * 1024 * 1024));
+      const res = await apiRequest<AabGateRow>('/api/v1/publisher/play/aab-gates/evaluate', {
+        method: 'POST',
+        body: JSON.stringify({
+          gameId: gateGameId,
+          track: gateTrack,
+          versionCode: Number(gateVersionCode),
+          versionName: gateVersionName.trim(),
+          aabSizeBytes: bytes,
+          ...(gateNotes.trim() ? { notes: gateNotes.trim() } : {}),
+        }),
+      });
+      setGateNotes('');
+      await loadOverview();
+      setNotice(
+        `Pre-AAB gate evaluated for ${res.gameName} v${res.versionName} (${res.versionCode}): ${res.status}`,
+      );
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to run Pre-AAB gate evaluation');
+    } finally {
+      setEvaluatingGate(false);
     }
   };
 
@@ -488,7 +575,7 @@ function GooglePlayContent() {
           ))}
         </div>
 
-        {data && data.linkedApps.length > 0 && tab !== 'apps' && (
+        {data && data.linkedApps.length > 0 && tab !== 'apps' && tab !== 'portfolio' && (
           <select
             id="play-active-app"
             name="activePlayApp"
@@ -510,6 +597,25 @@ function GooglePlayContent() {
         <LoadingCards count={3} />
       ) : data ? (
         <>
+          {/* TAB 0: PORTFOLIO & SEQUENTIAL PIPELINE */}
+          {tab === 'portfolio' && (
+            <PlayPortfolioPipeline
+              portfolioMatrix={data.portfolioMatrix ?? []}
+              syncingId={syncingId}
+              canDraftRelease={canDraftRelease}
+              canPublishRelease={canPublishRelease}
+              canRunAabGate={canRunAabGate}
+              onSyncSingle={handleSyncApp}
+              onSelectAppTab={(linkId, nextTab) => {
+                setSelectedLinkId(linkId);
+                setTab(nextTab);
+              }}
+              onReload={loadOverview}
+              onNotice={(m) => setNotice(m || null)}
+              onError={(m) => setActionError(m || null)}
+            />
+          )}
+
           {/* TAB 1: APPLICATIONS & OAUTH LINKING */}
           {tab === 'apps' && (
             <div className="grid gap-4 lg:grid-cols-2">
@@ -1010,6 +1116,174 @@ function GooglePlayContent() {
                   </table>
                 </div>
               )}
+            </div>
+          )}
+
+          {/* TAB: PRE-AAB RELEASE GATES */}
+          {tab === 'aab-gates' && (
+            <div className="flex flex-col gap-4">
+              {canRunAabGate && data.linkedApps.length > 0 && (
+                <form onSubmit={(e) => void handleEvaluateAabGate(e)} className="ess-card p-6">
+                  <h2 className="m-0 text-lg font-bold">Evaluate Pre-AAB Release Readiness</h2>
+                  <p className="mt-1 mb-4 text-xs text-[var(--muted)]">
+                    Verify package identity, monotonic version progression, AAB bundle size budget, signed remote configuration, and kill-switch safety before committing production Play Store builds.
+                  </p>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                    <div>
+                      <label htmlFor="aab-game" className="mb-1 block text-xs font-bold">
+                        Game *
+                      </label>
+                      <select
+                        id="aab-game"
+                        name="gameId"
+                        required
+                        value={gateGameId}
+                        onChange={(e) => setGateGameId(e.target.value)}
+                        className="ess-field-select"
+                      >
+                        {data.linkedApps.map((app) => (
+                          <option key={app.gameId} value={app.gameId}>
+                            {app.game.displayName}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="aab-track" className="mb-1 block text-xs font-bold">
+                        Track
+                      </label>
+                      <select
+                        id="aab-track"
+                        name="track"
+                        value={gateTrack}
+                        onChange={(e) => setGateTrack(e.target.value as PlayReleaseTrack)}
+                        className="ess-field-select"
+                      >
+                        {PLAY_RELEASE_TRACKS.map((t) => (
+                          <option key={t} value={t}>
+                            {t}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="aab-vercode" className="mb-1 block text-xs font-bold">
+                        Version Code *
+                      </label>
+                      <input
+                        id="aab-vercode"
+                        name="versionCode"
+                        type="number"
+                        min={1}
+                        required
+                        value={gateVersionCode}
+                        onChange={(e) => setGateVersionCode(e.target.value)}
+                        className="ess-field-input"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="aab-vername" className="mb-1 block text-xs font-bold">
+                        Version Name *
+                      </label>
+                      <input
+                        id="aab-vername"
+                        name="versionName"
+                        type="text"
+                        required
+                        value={gateVersionName}
+                        onChange={(e) => setGateVersionName(e.target.value)}
+                        className="ess-field-input"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="aab-size-mb" className="mb-1 block text-xs font-bold">
+                        AAB Size (MB) *
+                      </label>
+                      <input
+                        id="aab-size-mb"
+                        name="aabSizeMb"
+                        type="number"
+                        step="0.1"
+                        min={0.1}
+                        max={1900}
+                        required
+                        value={gateAabMb}
+                        onChange={(e) => setGateAabMb(e.target.value)}
+                        className="ess-field-input"
+                      />
+                    </div>
+                  </div>
+                  <div className="mt-3 flex flex-wrap items-end justify-between gap-3">
+                    <div className="min-w-[260px] flex-1">
+                      <label htmlFor="aab-notes" className="mb-1 block text-xs font-bold">
+                        Build Verification Notes
+                      </label>
+                      <input
+                        id="aab-notes"
+                        name="notes"
+                        type="text"
+                        placeholder="Optional QA notes or release artifact reference..."
+                        value={gateNotes}
+                        onChange={(e) => setGateNotes(e.target.value)}
+                        className="ess-field-input"
+                      />
+                    </div>
+                    <button type="submit" disabled={evaluatingGate} className="ess-btn pri">
+                      <ShieldCheck className="h-4 w-4" />
+                      {evaluatingGate ? 'Evaluating...' : 'Run Pre-AAB Gate'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <div className="ess-card overflow-hidden p-6">
+                <h2 className="m-0 mb-3 text-lg font-bold">Recent Release Gate Verifications</h2>
+                {aabGates.length === 0 ? (
+                  <EmptyState
+                    title="No Pre-AAB Release Gates recorded yet"
+                    description="Evaluate a candidate Android App Bundle build above before committing a production Play Store rollout."
+                  />
+                ) : (
+                  <div className="space-y-3">
+                    {aabGates.map((g) => (
+                      <div key={g.id} className="rounded-2xl border border-[var(--line)] p-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <b className="text-base">{g.gameName}</b>{' '}
+                            <span className="mono text-xs text-[var(--muted)]">
+                              v{g.versionName} ({g.versionCode}) · {g.track} · {g.aabSizeMb} MB
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            {g.releaseBlocked && (
+                              <span className="ess-pill ess-pill-bad">Production Blocked</span>
+                            )}
+                            <StatusBadge status={g.status} />
+                          </div>
+                        </div>
+
+                        <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                          {g.checks.map((c) => (
+                            <div
+                              key={c.key}
+                              className={`rounded-xl p-2.5 text-xs ${
+                                c.passed
+                                  ? 'bg-[var(--soft)]'
+                                  : c.blocking
+                                    ? 'bg-[var(--coral-s)] text-[var(--coral)]'
+                                    : 'bg-[var(--sun-s)] text-[#8a5200]'
+                              }`}
+                            >
+                              <b className="block">{c.label}</b>
+                              <span className="block opacity-90">{c.detail}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </>

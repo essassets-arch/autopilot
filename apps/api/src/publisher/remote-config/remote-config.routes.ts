@@ -83,6 +83,27 @@ export async function registerRemoteConfigRoutes(
     },
   );
 
+  app.get(
+    '/api/v1/publisher/remote-config/games/:gameId/publish-preview',
+    {
+      preHandler: [
+        guards.authenticateSession,
+        guards.requirePermission(PERMISSIONS.PUBLISHER_REMOTE_CONFIG_READ),
+      ],
+    },
+    async (request, reply) => {
+      const params = UuidParamSchema.safeParse(request.params);
+      if (!params.success) {
+        return reply.code(400).send({ code: 'VALIDATION_ERROR', message: 'Invalid gameId.' });
+      }
+      try {
+        return await remoteConfigService.getPublishValidationPreview(params.data.gameId);
+      } catch (err) {
+        return handleRemoteConfigError(err, reply);
+      }
+    },
+  );
+
   app.post(
     '/api/v1/publisher/remote-config/games/:gameId/draft',
     {

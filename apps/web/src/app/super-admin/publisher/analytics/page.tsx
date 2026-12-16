@@ -15,6 +15,13 @@ import {
 } from '@ess/shared';
 import { useAuth } from '@/components/auth/AuthContext';
 import { GameTile } from '@/components/shell/GameTile';
+import { PortfolioRevenueChart, type CombinedSeriesPoint } from '@/components/analytics/PortfolioRevenueChart';
+import {
+  NetworkComparisonPanel,
+  type NetworkComparisonPayload,
+} from '@/components/analytics/NetworkComparisonPanel';
+import { CohortIntelligencePanel } from '@/components/analytics/CohortIntelligencePanel';
+import { ScheduledReportsPanel } from '@/components/analytics/ScheduledReportsPanel';
 import {
   EmptyState,
   ErrorBlock,
@@ -32,9 +39,55 @@ const API_BASE =
 const ANALYTICS_TABS = [
   { id: 'overview', label: 'Overview' },
   { id: 'games', label: 'All Games' },
+  { id: 'networks', label: 'Network Comparison' },
+  { id: 'cohorts', label: 'Cohort & ARPDAU' },
+  { id: 'scheduled', label: 'Scheduled Reports' },
   { id: 'revenue', label: 'Revenue' },
   { id: 'audience', label: 'Audience & Reach' },
+  { id: 'traffic', label: 'Traffic & Downloads' },
+  { id: 'mrr', label: 'Recurring MRR & VIP' },
 ] as const;
+
+interface TrafficSummaryPayload {
+  totals: {
+    downloads: number;
+    matchesPlayed: number;
+    adsWatched: number;
+    peakActivePlayers: number;
+    socialLogins: Record<string, number>;
+  };
+  byGame: Array<{
+    gameId: string;
+    gameKey: string;
+    displayName: string;
+    downloads: number;
+    matchesPlayed: number;
+    adsWatched: number;
+    peakActivePlayers: number;
+  }>;
+}
+
+interface MrrSummaryPayload {
+  totalsByCurrency: Array<{
+    currencyCode: string;
+    activeSubscribers: number;
+    monthlyMrrMinorUnits: string;
+    annualizedArrMinorUnits: string;
+  }>;
+  totalVipSubscribers: number;
+  plans: Array<{
+    id: string;
+    gameId: string;
+    gameName: string;
+    planKey: string;
+    planName: string;
+    currencyCode: string;
+    activeSubscribers: number;
+    mrrMinorUnits: string;
+    annualizedArrMinorUnits: string;
+    updatedAt: string;
+  }>;
+}
 
 type AnalyticsTab = (typeof ANALYTICS_TABS)[number]['id'];
 
@@ -72,11 +125,15 @@ interface AnalyticsOverviewResponse {
   };
   status: {
     adMobConnected: boolean;
+    unityAdsConnected?: boolean;
     ga4Connected: boolean;
     hasAdMobData: boolean;
+    hasUnityAdsData?: boolean;
     hasGa4Data: boolean;
     isEstimated: boolean;
     lastSyncedAt: string | null;
+    unityLastSyncedAt?: string | null;
+    adMobWriteAccessStatus?: string;
     reportingTimeZone: string;
     partialTodayNote: string;
   };
@@ -89,6 +146,74 @@ interface AnalyticsOverviewResponse {
   };
   filteredTotalsByCurrency: CurrencyMetricSummary[];
   compareTotalsByCurrency: CurrencyMetricSummary[];
+  unityAds?: {
+    connected: boolean;
+    organizationId: string | null;
+    organizationName: string | null;
+    hasData: boolean;
+    filteredOutByAdMobDimension: boolean;
+    linkedAppsCount: number;
+    linkedGamesCount: number;
+    placementsCount: number;
+    lastSyncedAt: string | null;
+    summaryWindows: {
+      today: { revenueUsd: string | null; starts: string; hasData: boolean };
+      yesterday: { revenueUsd: string | null; starts: string; hasData: boolean };
+      last7Days: { revenueUsd: string | null; starts: string; hasData: boolean };
+      last30Days: { revenueUsd: string | null; starts: string; hasData: boolean };
+      thisMonth: { revenueUsd: string | null; starts: string; hasData: boolean };
+    };
+    filteredTotals: {
+      revenueMicros: string;
+      revenueUsd: string | null;
+      adRequests: string;
+      availableCount: string;
+      starts: string;
+      views: string;
+      fillRatePct: string | null;
+      completionRatePct: string | null;
+      eCpmUsd: string | null;
+      hasData: boolean;
+    };
+    compareTotals: {
+      revenueUsd: string | null;
+      starts: string;
+      hasData: boolean;
+    } | null;
+  };
+  telemetry?: {
+    hasData: boolean;
+    downloads: number | null;
+    matchesPlayed: number | null;
+    adsWatched: number | null;
+  };
+  reconciliation?: {
+    todayCombinedUsd: {
+      hasAnyUsd: boolean;
+      combinedEstimatedUsd: string | null;
+      adMobUsd: string | null;
+      unityAdsUsd: string | null;
+    };
+    periodCombinedUsd: {
+      hasAnyUsd: boolean;
+      combinedEstimatedUsd: string | null;
+      adMobUsd: string | null;
+      unityAdsUsd: string | null;
+      hasNonUsdAdMob: boolean;
+      nonUsdCurrencies: Array<{ currencyCode: string; estimatedEarnings: string }>;
+    };
+    mediationOverlap: {
+      unityInAdMobMediationDetected: boolean;
+      mediationUnityUsd: string | null;
+      mediationDedupNote: string;
+    };
+    coverageStats: {
+      totalGames: number;
+      unityAdsLinkedGames: number;
+      ga4LinkedGames: number;
+      adMobWriteAccessStatus: string;
+    };
+  };
   audience: {
     activeUsers: number | null;
     newUsers: number | null;
@@ -106,12 +231,14 @@ interface AnalyticsOverviewResponse {
     clicks: string;
     eCpm: string | null;
   }>;
+  combinedTimeSeries?: CombinedSeriesPoint[];
 }
 
 interface GameAnalyticsRow {
   gameId: string;
   gameKey: string;
   displayName: string;
+  iconUrl?: string | null;
   platform: string;
   currencyCode: string | null;
   estimatedEarnings: string | null;
@@ -127,6 +254,29 @@ interface GameAnalyticsRow {
   previousDeltaPct: string | null;
   lastSyncedAt: string | null;
   hasData: boolean;
+  hasUnityData?: boolean;
+  combinedUsd?: string | null;
+  unityAds?: {
+    linked: boolean;
+    hasData: boolean;
+    revenueUsd: string | null;
+    adRequests: string;
+    starts: string;
+    views: string;
+    fillRatePct: string | null;
+    eCpmUsd: string | null;
+  };
+  audience?: {
+    activeUsers: number | null;
+    newUsers: number | null;
+  };
+  downloads?: number | null;
+  integrations?: {
+    playLinked: boolean;
+    adMobLinked: boolean;
+    unityAdsLinked: boolean;
+    ga4Linked: boolean;
+  };
 }
 
 interface BreakdownsResponse {
@@ -171,6 +321,25 @@ interface BreakdownsResponse {
     activeUsers: number;
     newUsers: number;
   }>;
+  unityByCountry?: Array<{
+    countryCode: string;
+    revenueUsd: string;
+    adRequests: string;
+    starts: string;
+    views: string;
+    fillRatePct: string | null;
+    eCpmUsd: string | null;
+  }>;
+  unityByPlacement?: Array<{
+    placementKey: string;
+    platform: string;
+    revenueUsd: string;
+    adRequests: string;
+    starts: string;
+    views: string;
+    fillRatePct: string | null;
+    eCpmUsd: string | null;
+  }>;
 }
 
 function formatCurrencyTotals(list: CurrencyMetricSummary[]): string {
@@ -207,7 +376,12 @@ function AnalyticsContent() {
   const canConnect = hasPermission(PERMISSIONS.PUBLISHER_ADMOB_CONNECT);
   const canManageGames = hasPermission(PERMISSIONS.PUBLISHER_GAMES_MANAGE);
 
-  const [tab, setTab] = useState<AnalyticsTab>('overview');
+  const tabParam = searchParams.get('tab') as AnalyticsTab | null;
+  const gameIdParam = searchParams.get('gameId') ?? '';
+
+  const [tab, setTab] = useState<AnalyticsTab>(
+    tabParam && ANALYTICS_TABS.some((t) => t.id === tabParam) ? tabParam : 'overview',
+  );
   const [games, setGames] = useState<GameSummaryDto[]>([]);
 
   // Server-side filters
@@ -216,7 +390,7 @@ function AnalyticsContent() {
   const [endDate, setEndDate] = useState('');
   const [compare, setCompare] = useState<AnalyticsCompareMode>('none');
   const [groupBy, setGroupBy] = useState<AnalyticsGroupBy>('daily');
-  const [selectedGame, setSelectedGame] = useState('');
+  const [selectedGame, setSelectedGame] = useState(gameIdParam);
   const [adFormat, setAdFormat] = useState('');
   const [countryCode, setCountryCode] = useState('');
 
@@ -229,6 +403,9 @@ function AnalyticsContent() {
   const [overview, setOverview] = useState<AnalyticsOverviewResponse | null>(null);
   const [gameRows, setGameRows] = useState<PaginatedResponse<GameAnalyticsRow> | null>(null);
   const [breakdowns, setBreakdowns] = useState<BreakdownsResponse | null>(null);
+  const [networkData, setNetworkData] = useState<NetworkComparisonPayload | null>(null);
+  const [trafficData, setTrafficData] = useState<TrafficSummaryPayload | null>(null);
+  const [mrrData, setMrrData] = useState<MrrSummaryPayload | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -237,12 +414,20 @@ function AnalyticsContent() {
   const [syncing, setSyncing] = useState(false);
 
   // GA4 property link form
-  const [ga4TargetGameId, setGa4TargetGameId] = useState('');
+  const [ga4TargetGameId, setGa4TargetGameId] = useState(gameIdParam);
   const [ga4PropertyId, setGa4PropertyId] = useState('');
   const [savingGa4, setSavingGa4] = useState(false);
 
   const oauthParam = searchParams.get('oauth');
   const oauthReason = searchParams.get('reason');
+  useEffect(() => {
+    if (tabParam && ANALYTICS_TABS.some((t) => t.id === tabParam)) {
+      setTab(tabParam);
+    }
+    if (gameIdParam) {
+      setGa4TargetGameId(gameIdParam);
+    }
+  }, [gameIdParam, tabParam]);
   useEffect(() => {
     if (oauthParam === 'connected') {
       setNotice('Google Analytics 4 account connected successfully.');
@@ -288,13 +473,21 @@ function AnalyticsContent() {
       gamesQs.set('pageSize', '20');
       if (gameSearch.trim()) gamesQs.set('search', gameSearch.trim());
 
-      const [gmList, ovRes, gmMetricsRes, bdRes] = await Promise.all([
+      const liveOpsQs = selectedGame ? `?gameId=${selectedGame}` : '';
+      const [gmList, ovRes, gmMetricsRes, bdRes, netRes, trRes, mrRes] = await Promise.all([
         apiRequest<PaginatedResponse<GameSummaryDto>>('/api/v1/publisher/games?page=1&pageSize=100'),
         apiRequest<AnalyticsOverviewResponse>(`/api/v1/publisher/analytics/overview?${baseQs.toString()}`),
         apiRequest<PaginatedResponse<GameAnalyticsRow>>(
           `/api/v1/publisher/analytics/games?${gamesQs.toString()}`,
         ),
         apiRequest<BreakdownsResponse>(`/api/v1/publisher/analytics/breakdowns?${baseQs.toString()}`),
+        apiRequest<NetworkComparisonPayload>(`/api/v1/publisher/analytics/networks?${baseQs.toString()}`).catch(
+          () => null,
+        ),
+        apiRequest<TrafficSummaryPayload>(`/api/v1/publisher/live-ops/traffic${liveOpsQs}`).catch(
+          () => null,
+        ),
+        apiRequest<MrrSummaryPayload>(`/api/v1/publisher/live-ops/mrr${liveOpsQs}`).catch(() => null),
       ]);
 
       setGames(gmList.items);
@@ -304,6 +497,9 @@ function AnalyticsContent() {
       setOverview(ovRes);
       setGameRows(gmMetricsRes);
       setBreakdowns(bdRes);
+      setNetworkData(netRes);
+      setTrafficData(trRes);
+      setMrrData(mrRes);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load analytics data');
     } finally {
@@ -316,6 +512,7 @@ function AnalyticsContent() {
     endDate,
     gameSearch,
     gamesPage,
+    selectedGame,
     sortBy,
     sortOrder,
     startDate,
@@ -334,7 +531,13 @@ function AnalyticsContent() {
     setActionError(null);
     setNotice(null);
     try {
-      const res = await apiRequest<{ totalAdMobRows: number; ga4RowsSynced: number }>(
+      const res = await apiRequest<{
+        totalAdMobRows: number;
+        ga4RowsSynced: number;
+        unityAppsSynced?: number;
+        unityStatsRowsSynced?: number;
+        unityWarning?: string | null;
+      }>(
         '/api/v1/publisher/analytics/sync',
         {
           method: 'POST',
@@ -343,12 +546,13 @@ function AnalyticsContent() {
             ...(datePreset === 'custom' ? { startDate, endDate } : {}),
             ...(selectedGame ? { gameId: selectedGame } : {}),
             includeGa4: true,
+            includeUnity: true,
           }),
         },
       );
       await loadAnalytics();
       setNotice(
-        `Synchronization complete: ${res.totalAdMobRows} AdMob metric rows and ${res.ga4RowsSynced} GA4 audience rows synced.`,
+        `Sync complete: ${res.totalAdMobRows} AdMob row(s), ${res.ga4RowsSynced} GA4 row(s), ${res.unityAppsSynced ?? 0} Unity app(s) / ${res.unityStatsRowsSynced ?? 0} Unity stat row(s).${res.unityWarning ? ` Note: ${res.unityWarning}` : ''}`,
       );
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Reporting synchronization failed');
@@ -648,76 +852,234 @@ function AnalyticsContent() {
           {/* TAB 1: OVERVIEW */}
           {tab === 'overview' && (
             <div className="flex flex-col gap-4">
-              {/* Time-Window AdMob Revenue Strip */}
+              {/* Time-Window AdMob + Unity Revenue Strip */}
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
                 {[
-                  { label: "Today's Est. Revenue", rows: overview.summaryWindows.today },
-                  { label: 'Yesterday', rows: overview.summaryWindows.yesterday },
-                  { label: 'Last 7 Days', rows: overview.summaryWindows.last7Days },
-                  { label: 'Last 30 Days', rows: overview.summaryWindows.last30Days },
-                  { label: 'Current Month', rows: overview.summaryWindows.thisMonth },
-                ].map((card) => (
-                  <div key={card.label} className="ess-card p-5">
-                    <span className="text-xs font-medium text-[var(--muted)]">{card.label}</span>
-                    <p className="disp mt-2 mb-0 text-xl font-extrabold">
-                      {formatCurrencyTotals(card.rows)}
-                    </p>
-                  </div>
-                ))}
+                  {
+                    label: "Today's Est. Revenue",
+                    rows: overview.summaryWindows.today,
+                    unity: overview.unityAds?.summaryWindows.today,
+                  },
+                  {
+                    label: 'Yesterday',
+                    rows: overview.summaryWindows.yesterday,
+                    unity: overview.unityAds?.summaryWindows.yesterday,
+                  },
+                  {
+                    label: 'Last 7 Days',
+                    rows: overview.summaryWindows.last7Days,
+                    unity: overview.unityAds?.summaryWindows.last7Days,
+                  },
+                  {
+                    label: 'Last 30 Days',
+                    rows: overview.summaryWindows.last30Days,
+                    unity: overview.unityAds?.summaryWindows.last30Days,
+                  },
+                  {
+                    label: 'Current Month',
+                    rows: overview.summaryWindows.thisMonth,
+                    unity: overview.unityAds?.summaryWindows.thisMonth,
+                  },
+                ].map((card) => {
+                  const adMobUsd = card.rows.find((r) => r.currencyCode === 'USD');
+                  const unityMicros = card.unity?.hasData ? Number(card.unity.revenueUsd ?? '0') : 0;
+                  const adMobMicros = adMobUsd ? Number(adMobUsd.estimatedEarnings) : 0;
+                  const combinedLabel =
+                    adMobUsd || card.unity?.hasData
+                      ? `USD ${(adMobMicros + unityMicros).toFixed(2)}`
+                      : formatCurrencyTotals(card.rows);
+
+                  return (
+                    <div key={card.label} className="ess-card p-5">
+                      <span className="text-xs font-medium text-[var(--muted)]">{card.label}</span>
+                      <p className="disp mt-2 mb-1 text-xl font-extrabold">{combinedLabel}</p>
+                      <span className="block text-[11px] text-[var(--muted)]">
+                        AdMob: {formatCurrencyTotals(card.rows)} · Unity:{' '}
+                        {card.unity?.hasData && card.unity.revenueUsd
+                          ? `USD ${card.unity.revenueUsd}`
+                          : overview.unityAds?.connected && overview.unityAds.lastSyncedAt
+                            ? 'USD 0.00'
+                            : 'Unavailable'}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
 
-              {/* Filtered Performance KPI Grid */}
-              <div className="ess-card p-6">
-                <h2 className="m-0 mb-4 text-lg font-bold">Filtered Monetization & Audience KPIs</h2>
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-                  <div className="rounded-2xl bg-[var(--soft)] p-4">
-                    <span className="text-xs text-[var(--muted)]">Impressions</span>
-                    <p className="disp mt-1.5 text-2xl font-extrabold">
-                      {primaryCurrency ? formatInteger(Number(primaryCurrency.impressions)) : 'Unavailable'}
-                    </p>
+              {/* Network-Separated Comparison: AdMob vs Unity Ads vs GA4 & Telemetry */}
+              <div className="grid gap-4 lg:grid-cols-3">
+                <div className="ess-card p-6">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="m-0 text-base font-bold">Google AdMob (NETWORK)</h2>
+                    <StatusBadge
+                      status={overview.status.adMobConnected ? 'CONNECTED' : 'NOT_CONFIGURED'}
+                      label={overview.status.adMobWriteAccessStatus ?? 'CONNECTED'}
+                    />
                   </div>
-                  <div className="rounded-2xl bg-[var(--soft)] p-4">
-                    <span className="text-xs text-[var(--muted)]">Requests / Matched</span>
-                    <p className="disp mt-1.5 text-xl font-extrabold">
-                      {primaryCurrency
-                        ? `${formatInteger(Number(primaryCurrency.adRequests))} / ${formatInteger(Number(primaryCurrency.matchedRequests))}`
-                        : 'Unavailable'}
-                    </p>
+                  <div className="mt-4 grid grid-cols-2 gap-3 text-xs">
+                    <div className="rounded-2xl bg-[var(--soft)] p-3">
+                      <span className="text-[var(--muted)]">Period Revenue</span>
+                      <p className="disp mt-1 mb-0 text-lg font-extrabold">
+                        {formatCurrencyTotals(overview.filteredTotalsByCurrency)}
+                      </p>
+                    </div>
+                    <div className="rounded-2xl bg-[var(--soft)] p-3">
+                      <span className="text-[var(--muted)]">AdMob Impressions</span>
+                      <p className="disp mt-1 mb-0 text-lg font-extrabold">
+                        {primaryCurrency
+                          ? formatInteger(Number(primaryCurrency.impressions))
+                          : 'Unavailable'}
+                      </p>
+                    </div>
+                    <div className="rounded-2xl bg-[var(--soft)] p-3">
+                      <span className="text-[var(--muted)]">Match / Show Rate</span>
+                      <p className="mt-1 mb-0 font-bold">
+                        {primaryCurrency
+                          ? `${primaryCurrency.matchRatePct ?? 'N/A'}% / ${primaryCurrency.showRatePct ?? 'N/A'}%`
+                          : 'Unavailable'}
+                      </p>
+                    </div>
+                    <div className="rounded-2xl bg-[var(--soft)] p-3">
+                      <span className="text-[var(--muted)]">eCPM / Clicks</span>
+                      <p className="mt-1 mb-0 font-bold">
+                        {primaryCurrency
+                          ? `${primaryCurrency.currencyCode} ${primaryCurrency.eCpm ?? 'N/A'} · ${formatInteger(Number(primaryCurrency.clicks))}`
+                          : 'Unavailable'}
+                      </p>
+                    </div>
                   </div>
-                  <div className="rounded-2xl bg-[var(--soft)] p-4">
-                    <span className="text-xs text-[var(--muted)]">Match Rate / Show Rate</span>
-                    <p className="disp mt-1.5 text-xl font-extrabold">
-                      {primaryCurrency
-                        ? `${primaryCurrency.matchRatePct ?? 'N/A'}% / ${primaryCurrency.showRatePct ?? 'N/A'}%`
-                        : 'Unavailable'}
-                    </p>
+                  <span className="mt-3 block text-[11px] text-[var(--muted)]">
+                    Last sync: {formatRelativeDate(overview.status.lastSyncedAt)}
+                  </span>
+                </div>
+
+                <div className="ess-card p-6">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="m-0 text-base font-bold">Unity Ads (Monetization v2)</h2>
+                    <StatusBadge
+                      status={overview.unityAds?.connected ? 'CONNECTED' : 'NOT_CONFIGURED'}
+                      label={
+                        overview.unityAds?.connected
+                          ? `Org ${overview.unityAds.organizationId ?? ''}`
+                          : 'Not Connected'
+                      }
+                    />
                   </div>
-                  <div className="rounded-2xl bg-[var(--soft)] p-4">
-                    <span className="text-xs text-[var(--muted)]">eCPM & Clicks</span>
-                    <p className="disp mt-1.5 text-xl font-extrabold">
-                      {primaryCurrency
-                        ? `${primaryCurrency.currencyCode} ${primaryCurrency.eCpm ?? 'N/A'} · ${formatInteger(Number(primaryCurrency.clicks))} clicks`
-                        : 'Unavailable'}
-                    </p>
+                  <div className="mt-4 grid grid-cols-2 gap-3 text-xs">
+                    <div className="rounded-2xl bg-[var(--soft)] p-3">
+                      <span className="text-[var(--muted)]">Period Revenue (USD)</span>
+                      <p className="disp mt-1 mb-0 text-lg font-extrabold">
+                        {overview.unityAds?.filteredTotals.hasData &&
+                        overview.unityAds.filteredTotals.revenueUsd
+                          ? `USD ${overview.unityAds.filteredTotals.revenueUsd}`
+                          : overview.unityAds?.connected && overview.unityAds.lastSyncedAt
+                            ? 'USD 0.00'
+                            : 'Not Connected'}
+                      </p>
+                    </div>
+                    <div className="rounded-2xl bg-[var(--soft)] p-3">
+                      <span className="text-[var(--muted)]">Unity Ad Starts</span>
+                      <p className="disp mt-1 mb-0 text-lg font-extrabold">
+                        {overview.unityAds?.filteredTotals.hasData
+                          ? formatInteger(Number(overview.unityAds.filteredTotals.starts))
+                          : overview.unityAds?.connected && overview.unityAds.lastSyncedAt
+                            ? '0'
+                            : 'Not Connected'}
+                      </p>
+                    </div>
+                    <div className="rounded-2xl bg-[var(--soft)] p-3">
+                      <span className="text-[var(--muted)]">Requests / Fill Rate</span>
+                      <p className="mt-1 mb-0 font-bold">
+                        {overview.unityAds?.filteredTotals.hasData
+                          ? `${formatInteger(Number(overview.unityAds.filteredTotals.adRequests))} req · ${overview.unityAds.filteredTotals.fillRatePct ?? '0.00'}%`
+                          : overview.unityAds?.connected && overview.unityAds.lastSyncedAt
+                            ? '0 req · No delivery yet'
+                            : 'Not Connected'}
+                      </p>
+                    </div>
+                    <div className="rounded-2xl bg-[var(--soft)] p-3">
+                      <span className="text-[var(--muted)]">eCPM (USD) / Views</span>
+                      <p className="mt-1 mb-0 font-bold">
+                        {overview.unityAds?.filteredTotals.hasData
+                          ? `USD ${overview.unityAds.filteredTotals.eCpmUsd ?? '0.00'} · ${formatInteger(Number(overview.unityAds.filteredTotals.views))}`
+                          : overview.unityAds?.connected && overview.unityAds.lastSyncedAt
+                            ? 'USD 0.00 · 0 views'
+                            : 'Not Connected'}
+                      </p>
+                    </div>
                   </div>
-                  <div className="rounded-2xl bg-[var(--soft)] p-4">
-                    <span className="text-xs text-[var(--muted)]">Active Users (GA4) / Reach</span>
-                    <p className="disp mt-1.5 text-lg font-extrabold">
-                      {overview.audience.activeUsers !== null
-                        ? `${formatInteger(overview.audience.activeUsers)} active`
-                        : 'Unavailable'}
-                    </p>
-                    <span className="block text-[11px] text-[var(--muted)]">
-                      Unique reach: Not available
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--muted)]">
+                    <span>
+                      Linked apps: {overview.unityAds?.linkedAppsCount ?? 0} · Sync:{' '}
+                      {formatRelativeDate(overview.unityAds?.lastSyncedAt)}
                     </span>
+                    <Link href="/super-admin/publisher/unity-ads" className="font-bold text-[var(--blue)]">
+                      Unity Studio →
+                    </Link>
+                  </div>
+                </div>
+
+                <div className="ess-card p-6">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="m-0 text-base font-bold">Audience, Downloads &amp; Dedup</h2>
+                    <StatusBadge
+                      status={overview.status.ga4Connected ? 'CONNECTED' : 'NOT_CONFIGURED'}
+                      label={overview.status.ga4Connected ? 'GA4 Connected' : 'GA4 Unlinked'}
+                    />
+                  </div>
+                  <div className="mt-4 grid grid-cols-2 gap-3 text-xs">
+                    <div className="rounded-2xl bg-[var(--soft)] p-3">
+                      <span className="text-[var(--muted)]">GA4 Active / New</span>
+                      <p className="disp mt-1 mb-0 text-lg font-extrabold">
+                        {overview.audience.activeUsers !== null
+                          ? `${formatInteger(overview.audience.activeUsers)} / ${formatInteger(overview.audience.newUsers ?? 0)}`
+                          : overview.status.ga4Connected
+                            ? '0 / 0 (No events)'
+                            : 'Not Connected'}
+                      </p>
+                    </div>
+                    <div className="rounded-2xl bg-[var(--soft)] p-3">
+                      <span className="text-[var(--muted)]">Downloads (Telemetry)</span>
+                      <p className="disp mt-1 mb-0 text-lg font-extrabold">
+                        {overview.telemetry?.downloads !== null &&
+                        overview.telemetry?.downloads !== undefined
+                          ? formatInteger(overview.telemetry.downloads)
+                          : 'Awaiting SDK'}
+                      </p>
+                    </div>
+                    <div className="col-span-2 rounded-2xl bg-[var(--soft)] p-3">
+                      <span className="text-[var(--muted)]">Unique Ad Reach &amp; Reconciliation</span>
+                      <p className="mt-1 mb-0 font-bold text-[var(--muted)]">
+                        Unique Reach: Unavailable ·{' '}
+                        {overview.reconciliation?.mediationOverlap.unityInAdMobMediationDetected
+                          ? `Unity inside AdMob Mediation: USD ${overview.reconciliation.mediationOverlap.mediationUnityUsd}`
+                          : 'Mediation excluded from AdMob Network sum'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--muted)]">
+                    <span>
+                      GA4 Properties: {overview.reconciliation?.coverageStats.ga4LinkedGames ?? 0}/
+                      {overview.reconciliation?.coverageStats.totalGames ?? 0} linked · Telemetry:{' '}
+                      {overview.telemetry?.hasData ? 'Active' : 'Needs SDK events'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setTab('audience')}
+                      className="font-bold text-[var(--blue)]"
+                    >
+                      Manage GA4 Links →
+                    </button>
                   </div>
                 </div>
               </div>
 
-              {/* Trend Bar Series */}
+              {/* Combined Interactive Trend Chart + Daily Currency Breakdown */}
               <div className="ess-card p-6">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="m-0 text-lg font-bold">Revenue & Impressions Trend ({groupBy})</h2>
+                  <h2 className="m-0 text-lg font-bold">
+                    Consolidated Portfolio Trend ({groupBy}) — AdMob USD &amp; Unity Ads USD
+                  </h2>
                   {!overview.status.adMobConnected && (
                     <Link href="/super-admin/publisher/admob" className="text-xs font-bold text-[var(--blue)]">
                       Connect Google AdMob →
@@ -725,19 +1087,21 @@ function AnalyticsContent() {
                   )}
                 </div>
 
-                {overview.timeSeries.length === 0 ? (
-                  <EmptyState
-                    title="No synced revenue telemetry for this filter window"
-                    description="Missing values are never fabricated or substituted as zero. Connect AdMob and click Sync Analytics Now to ingest real Network and Mediation metrics."
-                  />
-                ) : (
-                  <div className="space-y-2.5">
+                <PortfolioRevenueChart
+                  series={overview.combinedTimeSeries ?? []}
+                  loading={loading}
+                  emptyTitle="No synced revenue telemetry for this filter window"
+                  emptyDescription="Missing values are never fabricated or substituted as zero. Connect AdMob / Unity Ads and run Sync to populate daily reporting bars."
+                />
+
+                {overview.timeSeries.length > 0 && (
+                  <div className="mt-4 space-y-2">
                     {overview.timeSeries.map((pt) => {
                       const pct = Math.max(4, Math.round((Number(pt.impressions) / maxSeriesImpressions) * 100));
                       return (
                         <div key={`${pt.date}-${pt.currencyCode}`} className="rounded-2xl bg-[var(--soft)] p-3 text-xs">
                           <div className="flex flex-wrap justify-between gap-2 font-bold">
-                            <span className="mono">{pt.date}</span>
+                            <span className="mono">{pt.date} (AdMob)</span>
                             <span>
                               {pt.currencyCode} {pt.estimatedEarnings} · {formatInteger(Number(pt.impressions))} impr · eCPM {pt.eCpm ?? 'N/A'}
                             </span>
@@ -811,53 +1175,99 @@ function AnalyticsContent() {
                 ) : (
                   <>
                     <div className="ess-scroll">
-                      <table className="ess-table">
+                      <table className="ess-table ess-table-compact">
                         <thead>
                           <tr>
                             <th>Game</th>
-                            <th>Est. Revenue</th>
-                            <th>Impressions</th>
-                            <th>Requests / Match</th>
-                            <th>eCPM / CTR</th>
-                            <th>Share / Delta</th>
-                            <th></th>
+                            <th>AdMob / Unity Est.</th>
+                            <th>Combined USD</th>
+                            <th>AdMob Impr / Req</th>
+                            <th>Unity Starts / Fill</th>
+                            <th>GA4 / DL</th>
+                            <th>eCPM / Delta</th>
+                            <th className="text-right"></th>
                           </tr>
                         </thead>
                         <tbody>
                           {gameRows.items.map((r, idx) => (
                             <tr key={`${r.gameId}-${r.currencyCode ?? 'none'}-${idx}`}>
                               <td>
-                                <div className="flex items-center gap-3">
-                                  <GameTile gameKey={r.gameKey} displayName={r.displayName} />
-                                  <div>
-                                    <b>{r.displayName}</b>
-                                    <span className="mono block text-xs text-[var(--muted)]">
+                                <div className="flex items-center gap-2.5">
+                                  <GameTile
+                                    gameKey={r.gameKey}
+                                    displayName={r.displayName}
+                                    iconUrl={r.iconUrl}
+                                  />
+                                  <div className="min-w-0">
+                                    <b className="block truncate">{r.displayName}</b>
+                                    <span className="mono block max-w-[160px] truncate text-[11px] text-[var(--muted)]">
                                       {r.gameKey}
                                     </span>
                                   </div>
                                 </div>
                               </td>
-                              <td className="font-bold">
-                                {r.hasData && r.currencyCode
-                                  ? `${r.currencyCode} ${r.estimatedEarnings}`
-                                  : 'Unavailable'}
+                              <td className="text-xs">
+                                <b className="block text-[var(--ink)]">
+                                  AdMob:{' '}
+                                  {r.hasData && r.currencyCode
+                                    ? `${r.currencyCode} ${r.estimatedEarnings}`
+                                    : 'Unavailable'}
+                                </b>
+                                <span className="block text-[var(--muted)]">
+                                  Unity:{' '}
+                                  {r.unityAds?.hasData && r.unityAds.revenueUsd
+                                    ? `USD ${r.unityAds.revenueUsd}`
+                                    : r.unityAds?.linked
+                                      ? '0 rows'
+                                      : 'Unlinked'}
+                                </span>
                               </td>
-                              <td>{r.hasData ? formatInteger(Number(r.impressions)) : 'Unavailable'}</td>
+                              <td className="font-bold text-[var(--blue)]">
+                                {r.combinedUsd ? `USD ${r.combinedUsd}` : 'Unavailable'}
+                              </td>
+                              <td className="text-xs">
+                                {r.hasData ? (
+                                  <>
+                                    <b>{formatInteger(Number(r.impressions))} impr</b>
+                                    <span className="block text-[var(--muted)]">
+                                      {formatInteger(Number(r.adRequests))} req · {r.matchRatePct ?? 'N/A'}% match
+                                    </span>
+                                  </>
+                                ) : (
+                                  'Unavailable'
+                                )}
+                              </td>
+                              <td className="text-xs">
+                                {r.unityAds?.hasData ? (
+                                  <>
+                                    <b>{formatInteger(Number(r.unityAds.starts))} starts</b>
+                                    <span className="block text-[var(--muted)]">
+                                      {r.unityAds.fillRatePct ?? 'N/A'}% fill · eCPM {r.unityAds.eCpmUsd ?? 'N/A'}
+                                    </span>
+                                  </>
+                                ) : (
+                                  'Unavailable'
+                                )}
+                              </td>
+                              <td className="text-xs">
+                                <span className="block">
+                                  {r.audience?.activeUsers !== null && r.audience?.activeUsers !== undefined
+                                    ? `${formatInteger(r.audience.activeUsers)} users`
+                                    : 'Users: N/A'}
+                                </span>
+                                <span className="block text-[var(--muted)]">
+                                  {r.downloads !== null && r.downloads !== undefined
+                                    ? `${formatInteger(r.downloads)} DL`
+                                    : 'DL: N/A'}
+                                </span>
+                              </td>
                               <td className="text-xs">
                                 {r.hasData
-                                  ? `${formatInteger(Number(r.adRequests))} req · ${r.matchRatePct ?? 'N/A'}% match`
+                                  ? `${r.currencyCode ?? ''} ${r.eCpm ?? 'N/A'}`
                                   : 'Unavailable'}
-                              </td>
-                              <td className="text-xs">
-                                {r.hasData
-                                  ? `${r.currencyCode ?? ''} ${r.eCpm ?? 'N/A'} · ${r.ctrPct ?? 'N/A'}% CTR`
-                                  : 'Unavailable'}
-                              </td>
-                              <td className="text-xs">
-                                {r.revenueSharePct ? `${r.revenueSharePct}% share` : '—'}
                                 {r.previousDeltaPct && (
                                   <span className="block text-[var(--muted)]">
-                                    Delta: {Number(r.previousDeltaPct) >= 0 ? '+' : ''}
+                                    {Number(r.previousDeltaPct) >= 0 ? '+' : ''}
                                     {r.previousDeltaPct}%
                                   </span>
                                 )}
@@ -865,9 +1275,9 @@ function AnalyticsContent() {
                               <td className="text-right">
                                 <Link
                                   href={`/super-admin/publisher/games/${r.gameId}?tab=analytics`}
-                                  className="ess-btn py-1.5 text-xs"
+                                  className="ess-btn px-3 py-1.5 text-xs"
                                 >
-                                  Open game
+                                  Open
                                 </Link>
                               </td>
                             </tr>
@@ -905,6 +1315,20 @@ function AnalyticsContent() {
             </div>
           )}
 
+          {/* TAB 2B: NETWORK COMPARISON & RECONCILIATION */}
+          {tab === 'networks' && networkData && (
+            <NetworkComparisonPanel
+              data={networkData}
+              datePreset={datePreset}
+              startDate={startDate}
+              endDate={endDate}
+              selectedGame={selectedGame}
+              onReload={loadAnalytics}
+              onNotice={(m) => setNotice(m || null)}
+              onError={(m) => setActionError(m || null)}
+            />
+          )}
+
           {/* TAB 3: REVENUE BREAKDOWNS */}
           {tab === 'revenue' && breakdowns && (
             <div className="grid gap-4 lg:grid-cols-2">
@@ -939,7 +1363,7 @@ function AnalyticsContent() {
                 ) : (
                   <div className="space-y-2 text-xs">
                     {breakdowns.byFormat.map((r, idx) => (
-                      <div key={`${r.adFormat}-${idx}`} className="flex justify-between rounded-2xl bg-[var(--soft)] px-4 py-2.5">
+                      <div key={`${r.adFormat}-${idx}`} className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[var(--soft)] px-4 py-2.5">
                         <b>{r.adFormat}</b>
                         <span>
                           {r.currencyCode} {r.estimatedEarnings} · {formatInteger(Number(r.impressions))} impr · eCPM {r.eCpm ?? 'N/A'}
@@ -992,6 +1416,51 @@ function AnalyticsContent() {
                         <b>{r.adSourceName}</b>
                         <span>
                           {r.currencyCode} {r.estimatedEarnings} · {formatInteger(Number(r.impressions))} impr · eCPM {r.eCpm ?? 'N/A'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="ess-card p-6">
+                <h2 className="m-0 mb-3 text-lg font-bold">Unity Ads by Placement</h2>
+                {!breakdowns.unityByPlacement || breakdowns.unityByPlacement.length === 0 ? (
+                  <EmptyState
+                    title="No Unity Ads placement stats reported"
+                    description="Unity Ads placements appear here once live builds generate requests and starts."
+                  />
+                ) : (
+                  <div className="space-y-2 text-xs">
+                    {breakdowns.unityByPlacement.map((u, idx) => (
+                      <div key={`${u.placementKey}-${idx}`} className="flex justify-between rounded-2xl bg-[var(--soft)] px-4 py-2.5">
+                        <div>
+                          <b className="mono">{u.placementKey}</b>
+                          <span className="block text-[11px] text-[var(--muted)]">{u.platform}</span>
+                        </div>
+                        <span>
+                          USD {u.revenueUsd} · {formatInteger(Number(u.starts))} starts · Fill {u.fillRatePct ?? 'N/A'}% · eCPM {u.eCpmUsd ?? 'N/A'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="ess-card p-6">
+                <h2 className="m-0 mb-3 text-lg font-bold">Unity Ads by Country</h2>
+                {!breakdowns.unityByCountry || breakdowns.unityByCountry.length === 0 ? (
+                  <EmptyState
+                    title="No Unity Ads country breakdown"
+                    description="Sync Unity Stats v1 reporting to inspect geographic Unity Ads earnings and starts."
+                  />
+                ) : (
+                  <div className="space-y-2 text-xs">
+                    {breakdowns.unityByCountry.map((u, idx) => (
+                      <div key={`${u.countryCode}-${idx}`} className="flex justify-between rounded-2xl bg-[var(--soft)] px-4 py-2.5">
+                        <b>{u.countryCode}</b>
+                        <span>
+                          USD {u.revenueUsd} · {formatInteger(Number(u.starts))} starts · eCPM {u.eCpmUsd ?? 'N/A'}
                         </span>
                       </div>
                     ))}
@@ -1127,7 +1596,7 @@ function AnalyticsContent() {
                   </div>
                   <div className="rounded-2xl bg-[var(--soft)] p-4">
                     <span className="text-xs text-[var(--muted)]">Unique Ad Reach</span>
-                    <p className="disp mt-1.5 text-lg font-extrabold text-[var(--muted)]">
+                    <p className="disp mt-1.5 text-2xl font-extrabold text-[var(--muted)]">
                       Unavailable
                     </p>
                   </div>
@@ -1156,6 +1625,230 @@ function AnalyticsContent() {
               </div>
             </div>
           )}
+
+          {/* TAB 5: TRAFFIC & DOWNLOADS */}
+          {tab === 'traffic' && (
+            <div className="flex flex-col gap-4">
+              {!trafficData ? (
+                <EmptyState
+                  title="Traffic telemetry unavailable"
+                  description="Verify you have analytics read access or wait for game servers to report daily downloads and match counts."
+                />
+              ) : (
+                <>
+                  <div className="ess-card ess-strip">
+                    <div className="ess-kpi">
+                      <div className="text-xs text-[var(--muted)]">Reported Downloads (30d)</div>
+                      <div className="disp mt-1.5 text-3xl font-extrabold">
+                        {formatInteger(trafficData.totals.downloads)}
+                      </div>
+                    </div>
+                    <div className="ess-kpi">
+                      <div className="text-xs text-[var(--muted)]">Matches Played (30d)</div>
+                      <div className="disp mt-1.5 text-3xl font-extrabold">
+                        {formatInteger(trafficData.totals.matchesPlayed)}
+                      </div>
+                    </div>
+                    <div className="ess-kpi">
+                      <div className="text-xs text-[var(--muted)]">Ads Watched (30d)</div>
+                      <div className="disp mt-1.5 text-3xl font-extrabold">
+                        {formatInteger(trafficData.totals.adsWatched)}
+                      </div>
+                    </div>
+                    <div className="ess-kpi">
+                      <div className="text-xs text-[var(--muted)]">Peak Active Players</div>
+                      <div className="disp mt-1.5 text-3xl font-extrabold">
+                        {formatInteger(trafficData.totals.peakActivePlayers)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="ess-card p-6">
+                    <h2 className="m-0 mb-3 text-lg font-bold">Player Sign-In Provider Breakdown</h2>
+                    {Object.keys(trafficData.totals.socialLogins).length === 0 ? (
+                      <p className="text-xs text-[var(--muted)]">
+                        No social login counts reported yet by connected Unity games.
+                      </p>
+                    ) : (
+                      <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
+                        {Object.entries(trafficData.totals.socialLogins).map(([prov, count]) => (
+                          <div key={prov} className="rounded-2xl bg-[var(--soft)] p-3 text-center">
+                            <span className="text-xs font-bold text-[var(--muted)]">{prov}</span>
+                            <p className="disp mt-1 mb-0 text-2xl font-extrabold">
+                              {formatInteger(count)}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="ess-card overflow-hidden">
+                    <div className="px-6 pt-5 pb-2">
+                      <h2 className="m-0 text-lg font-bold">Traffic &amp; Engagement by Game</h2>
+                    </div>
+                    {trafficData.byGame.length === 0 ? (
+                      <div className="p-5">
+                        <EmptyState
+                          title="No daily game telemetry recorded yet"
+                          description="Connect your Unity game or game server using SendTelemetryAsync() to track downloads, matches played, ads watched, and social login shares."
+                        />
+                      </div>
+                    ) : (
+                      <div className="ess-scroll">
+                        <table className="ess-table">
+                          <thead>
+                            <tr>
+                              <th>Game</th>
+                              <th>Downloads</th>
+                              <th>Matches Played</th>
+                              <th>Ads Watched</th>
+                              <th>Peak Active Players</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {trafficData.byGame.map((row) => (
+                              <tr key={row.gameId}>
+                                <td>
+                                  <b className="block">{row.displayName}</b>
+                                  <span className="mono text-xs text-[var(--muted)]">{row.gameKey}</span>
+                                </td>
+                                <td>{formatInteger(row.downloads)}</td>
+                                <td>{formatInteger(row.matchesPlayed)}</td>
+                                <td>{formatInteger(row.adsWatched)}</td>
+                                <td>{formatInteger(row.peakActivePlayers)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* TAB 6: RECURRING MRR & VIP */}
+          {tab === 'mrr' && (
+            <div className="flex flex-col gap-4">
+              {!mrrData ? (
+                <EmptyState
+                  title="Recurring revenue data unavailable"
+                  description="No subscription plans have reported recurring revenue yet."
+                />
+              ) : (
+                <>
+                  <div className="ess-card ess-strip">
+                    <div className="ess-kpi">
+                      <div className="text-xs text-[var(--muted)]">Active VIP Subscribers</div>
+                      <div className="disp mt-1.5 text-3xl font-extrabold">
+                        {formatInteger(mrrData.totalVipSubscribers)}
+                      </div>
+                    </div>
+                    <div className="ess-kpi">
+                      <div className="text-xs text-[var(--muted)]">Monthly Recurring Revenue (MRR)</div>
+                      <div className="disp mt-1.5 text-2xl font-extrabold">
+                        {mrrData.totalsByCurrency.length === 0
+                          ? 'No active plans'
+                          : mrrData.totalsByCurrency
+                              .map(
+                                (c) =>
+                                  `${c.currencyCode} ${(Number(c.monthlyMrrMinorUnits) / 100).toFixed(2)}`,
+                              )
+                              .join(' · ')}
+                      </div>
+                    </div>
+                    <div className="ess-kpi">
+                      <div className="text-xs text-[var(--muted)]">Annualized Run Rate (ARR)</div>
+                      <div className="disp mt-1.5 text-2xl font-extrabold">
+                        {mrrData.totalsByCurrency.length === 0
+                          ? 'No active plans'
+                          : mrrData.totalsByCurrency
+                              .map(
+                                (c) =>
+                                  `${c.currencyCode} ${(Number(c.annualizedArrMinorUnits) / 100).toFixed(2)}`,
+                              )
+                              .join(' · ')}
+                      </div>
+                    </div>
+                    <div className="ess-kpi">
+                      <div className="text-xs text-[var(--muted)]">AdMob Integration Status</div>
+                      <div className="disp mt-2 text-lg font-extrabold">
+                        {overview.status.adMobConnected ? 'Connected' : 'Not Connected'}
+                      </div>
+                      <div className="text-xs text-[var(--muted)]">
+                        {overview.status.lastSyncedAt
+                          ? `Last synced ${formatRelativeDate(overview.status.lastSyncedAt)}`
+                          : 'Awaiting first report sync'}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="ess-card overflow-hidden">
+                    <div className="px-6 pt-5 pb-2">
+                      <h2 className="m-0 text-lg font-bold">VIP Subscription Plans</h2>
+                    </div>
+                    {mrrData.plans.length === 0 ? (
+                      <div className="p-5">
+                        <EmptyState
+                          title="No subscription plans reported yet"
+                          description="As games sync VIP passes or Google Play subscriptions, plan subscriber counts and monthly/annualized MRR appear here per currency."
+                        />
+                      </div>
+                    ) : (
+                      <div className="ess-scroll">
+                        <table className="ess-table">
+                          <thead>
+                            <tr>
+                              <th>Game</th>
+                              <th>Plan Name</th>
+                              <th>Subscribers</th>
+                              <th>Monthly MRR</th>
+                              <th>Annualized ARR</th>
+                              <th>Updated</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {mrrData.plans.map((pl) => (
+                              <tr key={pl.id}>
+                                <td className="font-bold">{pl.gameName}</td>
+                                <td>
+                                  <b className="block">{pl.planName}</b>
+                                  <span className="mono text-xs text-[var(--muted)]">{pl.planKey}</span>
+                                </td>
+                                <td>{formatInteger(pl.activeSubscribers)}</td>
+                                <td className="font-bold">
+                                  {pl.currencyCode} {(Number(pl.mrrMinorUnits) / 100).toFixed(2)}
+                                </td>
+                                <td>
+                                  {pl.currencyCode} {(Number(pl.annualizedArrMinorUnits) / 100).toFixed(2)}
+                                </td>
+                                <td className="text-xs text-[var(--muted)]">
+                                  {formatRelativeDate(pl.updatedAt)}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {tab === 'cohorts' && (
+            <CohortIntelligencePanel
+              datePreset={datePreset}
+              startDate={startDate}
+              endDate={endDate}
+              gameId={selectedGame}
+            />
+          )}
+
+          {tab === 'scheduled' && <ScheduledReportsPanel games={games} />}
         </>
       ) : null}
     </div>

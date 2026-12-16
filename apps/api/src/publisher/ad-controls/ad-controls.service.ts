@@ -1,6 +1,7 @@
 import {
   ESS_INTENSITY_DEFAULTS,
   normalizeGameCustomRules,
+  normalizeLiveOpsConfig,
   resolveEffectiveAdPolicy,
   type AdIntensityPreset,
   type CreatableAdFormat,
@@ -8,11 +9,13 @@ import {
   type ListKillSwitchEventsQuery,
   type UpdateAdPlacementInput,
   type UpdateGameAdPolicyInput,
+  type UpdateGameLiveOpsInput,
   type UpdateGlobalAdPolicyInput,
 } from '@ess/shared';
 import type { AdFormat, Prisma, PrismaClient } from '../../generated/prisma/client.js';
 import { recordAuditEvent } from '../../core/audit/audit.service.js';
 import { canonicalJsonStringify, sha256Hex } from '../../core/secrets/crypto.service.js';
+import { buildPlacementPayloadMap } from '../shared/placement-payload.js';
 
 export interface AdControlActor {
   userId: string;
@@ -171,7 +174,11 @@ export class AdControlsService {
           include: {
             mappings: {
               where: { active: true },
-              include: { adMobAdUnit: true },
+              include: {
+                adMobAdUnit: {
+                  include: { adMobApp: { select: { platform: true } } },
+                },
+              },
             },
           },
         },
@@ -212,28 +219,7 @@ export class AdControlsService {
       },
     );
 
-    const placementMap: Record<string, unknown> = {};
-    for (const p of game.adPlacements) {
-      const primary = p.mappings.find((m) => m.isPrimary) ?? p.mappings[0];
-      const formatKilled =
-        effective.killedFormats.includes(p.adFormat) ||
-        !effective.enabledFormats.includes(p.adFormat);
-      placementMap[p.placementKey] = {
-        format: p.adFormat,
-        enabled: effective.adsEnabled && p.enabled && !formatKilled,
-        adUnitId: primary?.adMobAdUnit.googleAdUnitId ?? null,
-        rewardItem: primary?.adMobAdUnit.rewardItem ?? null,
-        rewardAmount: primary?.adMobAdUnit.rewardAmount ?? null,
-        cooldownSeconds:
-          p.cooldownSeconds !== null
-            ? Math.max(p.cooldownSeconds, effective.cooldownSeconds)
-            : effective.cooldownSeconds,
-        maxPerSession:
-          p.maxPerSession !== null
-            ? Math.min(p.maxPerSession, effective.sessionCap)
-            : effective.sessionCap,
-      };
-    }
+    const placementMap = buildPlacementPayloadMap(game.adPlacements, effective);
 
     const draftPayload = {
       schemaVersion: 1,
@@ -254,9 +240,13 @@ export class AdControlsService {
         excludePremiumUsers: effective.excludePremiumUsers,
         requireConsent: effective.requireConsent,
         childDirectedDefault: effective.childDirectedDefault,
+        gameplayBannerLocked: true,
         rewardedRules: effective.customRules,
       },
       placements: placementMap,
+      liveOps: normalizeLiveOpsConfig(
+        (game.adPolicy as { liveOpsConfig?: unknown }).liveOpsConfig,
+      ),
     };
 
     const latestVersion = await tx.remoteConfigVersion.findFirst({
@@ -312,6 +302,7 @@ export class AdControlsService {
       id: string;
       gameKey: string;
       displayName: string;
+      iconUrl: string | null;
       platform: string;
       environment: string;
       status: string;
@@ -334,6 +325,7 @@ export class AdControlsService {
         excludePremiumUsers: boolean;
         requireConsent: boolean;
         customRules: Prisma.JsonValue | null;
+        liveOpsConfig?: Prisma.JsonValue | null;
         updatedAt: Date;
       } | null;
       adPlacements: Array<{
@@ -380,6 +372,7 @@ export class AdControlsService {
       excludePremiumUsers: true,
       requireConsent: true,
       customRules: null,
+      liveOpsConfig: null,
       updatedAt: new Date(),
     };
 
@@ -420,6 +413,7 @@ export class AdControlsService {
       gameId: game.id,
       gameKey: game.gameKey,
       displayName: game.displayName,
+      iconUrl: game.iconUrl,
       platform: game.platform,
       environment: game.environment,
       status: game.status,
@@ -451,6 +445,7 @@ export class AdControlsService {
         excludePremiumUsers: policy.excludePremiumUsers,
         requireConsent: policy.requireConsent,
         customRules: normalizeGameCustomRules(policy.customRules),
+        liveOpsConfig: normalizeLiveOpsConfig(policy.liveOpsConfig),
         updatedAt: policy.updatedAt.toISOString(),
       },
       effectivePolicy,
@@ -487,7 +482,11 @@ export class AdControlsService {
           include: {
             mappings: {
               where: { active: true },
-              include: { adMobAdUnit: true },
+              include: {
+                adMobAdUnit: {
+                  include: { adMobApp: { select: { platform: true } } },
+                },
+              },
             },
           },
         },
@@ -522,7 +521,11 @@ export class AdControlsService {
           include: {
             mappings: {
               where: { active: true },
-              include: { adMobAdUnit: true },
+              include: {
+                adMobAdUnit: {
+                  include: { adMobApp: { select: { platform: true } } },
+                },
+              },
             },
           },
         },
@@ -679,6 +682,11 @@ export class AdControlsService {
         : prev?.customRules !== null && prev?.customRules !== undefined
           ? (prev.customRules as Prisma.InputJsonValue)
           : undefined;
+      const liveOpsValue = normalizedInput.liveOpsConfig
+        ? (normalizeLiveOpsConfig(normalizedInput.liveOpsConfig) as unknown as Prisma.InputJsonValue)
+        : prev?.liveOpsConfig !== null && prev?.liveOpsConfig !== undefined
+          ? (prev.liveOpsConfig as Prisma.InputJsonValue)
+          : (normalizeLiveOpsConfig(null) as unknown as Prisma.InputJsonValue);
 
       const updated = await tx.gameAdPolicy.upsert({
         where: { gameId },
@@ -695,6 +703,7 @@ export class AdControlsService {
           excludePremiumUsers: normalizedInput.excludePremiumUsers,
           requireConsent: normalizedInput.requireConsent,
           customRules: customRulesValue,
+          liveOpsConfig: liveOpsValue,
           updatedByUserId: actor.userId,
         },
         update: {
@@ -709,6 +718,7 @@ export class AdControlsService {
           excludePremiumUsers: normalizedInput.excludePremiumUsers,
           requireConsent: normalizedInput.requireConsent,
           customRules: customRulesValue,
+          liveOpsConfig: liveOpsValue,
           updatedByUserId: actor.userId,
         },
       });
@@ -789,6 +799,102 @@ export class AdControlsService {
 
       return {
         game: this.buildGameControlEntry(globalPolicy, reloaded),
+        stagedConfigVersion: stagedDraft?.versionNumber.toString() ?? null,
+      };
+    });
+  }
+
+  async updateGameLiveOps(
+    gameId: string,
+    input: UpdateGameLiveOpsInput,
+    actor: AdControlActor,
+  ) {
+    const normalizedLiveOps = normalizeLiveOpsConfig(input.liveOpsConfig);
+
+    return this.prisma.$transaction(async (tx) => {
+      const globalPolicy = await this.ensureGlobalPolicy(tx);
+      const game = await tx.game.findUnique({
+        where: { id: gameId },
+        include: { adPolicy: true },
+      });
+      if (!game) {
+        throw new AdControlsError('NOT_FOUND', 404, 'Game not found.');
+      }
+
+      const prevLiveOps = normalizeLiveOpsConfig(game.adPolicy?.liveOpsConfig ?? null);
+      const liveOpsJson = normalizedLiveOps as unknown as Prisma.InputJsonValue;
+
+      await tx.gameAdPolicy.upsert({
+        where: { gameId },
+        create: {
+          gameId,
+          adsEnabled: true,
+          intensityPreset: 'MEDIUM',
+          enabledFormats: ['BANNER', 'INTERSTITIAL', 'REWARDED'],
+          interstitialIntervalRounds: ESS_INTENSITY_DEFAULTS.MEDIUM.interstitialIntervalRounds,
+          cooldownSeconds: ESS_INTENSITY_DEFAULTS.MEDIUM.cooldownSeconds,
+          sessionCap: ESS_INTENSITY_DEFAULTS.MEDIUM.sessionCap,
+          blockedCountries: [],
+          allowedCountries: [],
+          excludePremiumUsers: globalPolicy.excludePremiumUsers,
+          requireConsent: globalPolicy.requireUmpConsent,
+          liveOpsConfig: liveOpsJson,
+          updatedByUserId: actor.userId,
+        },
+        update: {
+          liveOpsConfig: liveOpsJson,
+          updatedByUserId: actor.userId,
+        },
+      });
+
+      const stagedDraft = await this.stageDraftConfigForGame(tx, {
+        gameId,
+        globalPolicy,
+        actorUserId: actor.userId,
+        notes: input.publishNote?.trim() || 'Updated Zero-Upload Live-Ops configuration.',
+      });
+
+      await recordAuditEvent(tx, {
+        actorUserId: actor.userId,
+        actorEmail: actor.email,
+        action: 'GAME_LIVE_OPS_CONFIG_UPDATED',
+        resourceType: 'GameAdPolicy',
+        resourceId: gameId,
+        gameId,
+        ipAddress: actor.ipAddress,
+        userAgent: actor.userAgent,
+        status: 'SUCCESS',
+        previousState: prevLiveOps as unknown as Prisma.InputJsonValue,
+        newState: normalizedLiveOps as unknown as Prisma.InputJsonValue,
+        metadata: {
+          stagedConfigVersion: stagedDraft?.versionNumber.toString() ?? null,
+        },
+      });
+
+      const reloaded = await tx.game.findUniqueOrThrow({
+        where: { id: gameId },
+        include: {
+          adPolicy: true,
+          adPlacements: {
+            orderBy: { placementKey: 'asc' },
+            include: {
+              mappings: {
+                where: { active: true },
+                include: { adMobAdUnit: true },
+              },
+            },
+          },
+          remoteConfigVersions: {
+            orderBy: { versionNumber: 'desc' },
+            take: 1,
+            select: { id: true, versionNumber: true, status: true, notes: true, createdAt: true },
+          },
+        },
+      });
+
+      return {
+        game: this.buildGameControlEntry(globalPolicy, reloaded),
+        stagedConfigId: stagedDraft?.id ?? null,
         stagedConfigVersion: stagedDraft?.versionNumber.toString() ?? null,
       };
     });

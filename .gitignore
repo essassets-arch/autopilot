@@ -30,6 +30,7 @@ coverage/
 playwright-report/
 test-results/
 .vitest/
+backups/
 
 # OS & Editor
 .DS_Store

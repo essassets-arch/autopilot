@@ -1088,7 +1088,11 @@ function AdControlsContent() {
                             >
                               <td>
                                 <div className="flex items-center gap-3">
-                                  <GameTile gameKey={g.gameKey} displayName={g.displayName} />
+                                  <GameTile
+                                    gameKey={g.gameKey}
+                                    displayName={g.displayName}
+                                    iconUrl={g.iconUrl}
+                                  />
                                   <div>
                                     <b>{g.displayName}</b>
                                     <span className="mono block text-[var(--muted)]">{g.gameKey}</span>
@@ -1151,7 +1155,11 @@ function AdControlsContent() {
                 <div className="ess-card p-6">
                   <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--line)] pb-4">
                     <div className="flex items-center gap-3">
-                      <GameTile gameKey={selectedGame.gameKey} displayName={selectedGame.displayName} />
+                      <GameTile
+                        gameKey={selectedGame.gameKey}
+                        displayName={selectedGame.displayName}
+                        iconUrl={selectedGame.iconUrl}
+                      />
                       <div>
                         <h3 className="m-0 text-xl font-bold">{selectedGame.displayName} Policies</h3>
                         <p className="mt-0.5 text-xs text-[var(--muted)]">

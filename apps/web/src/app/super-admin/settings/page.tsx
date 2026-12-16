@@ -13,11 +13,17 @@ import {
   PermissionDeniedBlock,
 } from '@/components/shell/StateBlocks';
 import { StatusBadge } from '@/components/shell/StatusBadge';
+import { AlertRulesPanel } from '@/components/settings/AlertRulesPanel';
+import {
+  SecurityMfaPanel,
+  type GovernanceSummaryDto,
+} from '@/components/settings/SecurityMfaPanel';
+import { SyncReliabilityPanel } from '@/components/settings/SyncReliabilityPanel';
 import { apiRequest } from '@/lib/api-client';
 import { formatRelativeDate } from '@/lib/formatters';
 import type { ApprovalRequestDto, PaginatedResponse } from '@/lib/publisher-types';
 
-type SettingsTab = 'roles' | 'approvals' | 'audit' | 'health';
+type SettingsTab = 'roles' | 'approvals' | 'audit' | 'health' | 'alerts' | 'security';
 
 interface RoleDto {
   id: string;
@@ -44,16 +50,29 @@ interface HealthPayload {
     redis: { healthy: boolean; latencyMs: number | null };
   };
   googleConnections: Array<{ id: string }>;
+  unityConnections?: Array<{ id: string }>;
 }
 
 function SettingsContent() {
   const searchParams = useSearchParams();
   const initialTab = (searchParams.get('tab') as SettingsTab | null) ?? 'roles';
   const [tab, setTab] = useState<SettingsTab>(
-    ['roles', 'approvals', 'audit', 'health'].includes(initialTab) ? initialTab : 'roles',
+    ['roles', 'approvals', 'audit', 'health', 'alerts', 'security'].includes(initialTab)
+      ? initialTab
+      : 'roles',
   );
 
-  const { hasPermission } = useAuth();
+  useEffect(() => {
+    const param = searchParams.get('tab') as SettingsTab | null;
+    if (
+      param &&
+      ['roles', 'approvals', 'audit', 'health', 'alerts', 'security'].includes(param)
+    ) {
+      setTab(param);
+    }
+  }, [searchParams]);
+
+  const { session, hasPermission } = useAuth();
   const canRoles = hasPermission(PERMISSIONS.PUBLISHER_ROLES_MANAGE);
   const canReadApprovals =
     hasPermission(PERMISSIONS.PUBLISHER_APPROVALS_MANAGE) ||
@@ -61,9 +80,12 @@ function SettingsContent() {
   const canManageApprovals = hasPermission(PERMISSIONS.PUBLISHER_APPROVALS_MANAGE);
   const canAudit = hasPermission(PERMISSIONS.PUBLISHER_AUDIT_READ);
   const canHealth = hasPermission(PERMISSIONS.PUBLISHER_READ);
+  const canAlerts = hasPermission(PERMISSIONS.PUBLISHER_ALERTS_READ);
 
   const [roles, setRoles] = useState<RoleDto[]>([]);
-  const [approvals, setApprovals] = useState<PaginatedResponse<ApprovalRequestDto> | null>(null);
+  const [approvals, setApprovals] = useState<
+    (PaginatedResponse<ApprovalRequestDto> & { governance?: GovernanceSummaryDto }) | null
+  >(null);
   const [approvalStatusFilter, setApprovalStatusFilter] = useState<string>('PENDING');
   const [approvalPage, setApprovalPage] = useState(1);
   const [reviewTarget, setReviewTarget] = useState<{
@@ -91,9 +113,9 @@ function SettingsContent() {
       } else if (tab === 'approvals' && canReadApprovals) {
         const params = new URLSearchParams({ page: String(approvalPage), pageSize: '20' });
         if (approvalStatusFilter) params.set('status', approvalStatusFilter);
-        const res = await apiRequest<PaginatedResponse<ApprovalRequestDto>>(
-          `/api/v1/publisher/approvals?${params.toString()}`,
-        );
+        const res = await apiRequest<
+          PaginatedResponse<ApprovalRequestDto> & { governance?: GovernanceSummaryDto }
+        >(`/api/v1/publisher/approvals?${params.toString()}`);
         setApprovals(res);
       } else if (tab === 'audit' && canAudit) {
         const params = new URLSearchParams({ page: String(page), pageSize: '25' });
@@ -211,9 +233,27 @@ function SettingsContent() {
         >
           System Health
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'alerts'}
+          onClick={() => setTab('alerts')}
+          className={`ess-tab ${tab === 'alerts' ? 'is-active' : ''}`}
+        >
+          Smart Alerts
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'security'}
+          onClick={() => setTab('security')}
+          className={`ess-tab ${tab === 'security' ? 'is-active' : ''}`}
+        >
+          Security & MFA
+        </button>
       </div>
 
-      {loading ? (
+      {loading && tab !== 'alerts' && tab !== 'security' ? (
         tab === 'health' ? <LoadingCards count={3} /> : <LoadingRows rows={5} />
       ) : error ? (
         <ErrorBlock message={error} onRetry={() => void loadActiveTab()} />
@@ -273,6 +313,22 @@ function SettingsContent() {
                 <option value="APPROVED">Approved</option>
                 <option value="REJECTED">Rejected</option>
               </select>
+
+              {approvals?.governance && (
+                <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--muted)]">
+                  <span>
+                    Dual-Operator Rule: <b>{approvals.governance.dualOperatorMode}</b>
+                  </span>
+                  <StatusBadge
+                    status={approvals.governance.dualOperatorEnforcedNow ? 'ENFORCED' : 'SINGLE_ADMIN_OK'}
+                    label={
+                      approvals.governance.dualOperatorEnforcedNow
+                        ? 'Self-Approval Blocked'
+                        : 'Single-Admin Review Active'
+                    }
+                  />
+                </div>
+              )}
             </div>
 
             {!approvals || approvals.items.length === 0 ? (
@@ -338,16 +394,27 @@ function SettingsContent() {
                           <td>
                             {canManageApprovals && item.status === 'PENDING' ? (
                               <div className="flex flex-wrap gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setReviewNotes('');
-                                    setReviewTarget({ item, decision: 'APPROVED' });
-                                  }}
-                                  className="ess-btn pri py-1 text-xs"
-                                >
-                                  Approve
-                                </button>
+                                {approvals.governance?.dualOperatorEnforcedNow &&
+                                item.requestedByUserId &&
+                                item.requestedByUserId === session?.user.id ? (
+                                  <span
+                                    title="Dual-operator rule blocks approving your own request; ask a second approver or use Reject to withdraw."
+                                    className="ess-pill ess-pill-warn"
+                                  >
+                                    Needs 2nd Approver
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setReviewNotes('');
+                                      setReviewTarget({ item, decision: 'APPROVED' });
+                                    }}
+                                    className="ess-btn pri py-1 text-xs"
+                                  >
+                                    Approve
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -504,42 +571,60 @@ function SettingsContent() {
             )}
           </>
         )
+      ) : tab === 'alerts' ? (
+        !canAlerts ? (
+          <PermissionDeniedBlock permission={PERMISSIONS.PUBLISHER_ALERTS_READ} />
+        ) : (
+          <AlertRulesPanel />
+        )
+      ) : tab === 'security' ? (
+        <SecurityMfaPanel />
       ) : !canHealth ? (
         <PermissionDeniedBlock permission={PERMISSIONS.PUBLISHER_READ} />
       ) : health ? (
-        <div className="grid gap-4 sm:grid-cols-3">
-          <div className="ess-card p-6">
-            <div className="text-sm font-medium text-[var(--muted)]">Primary Database</div>
-            <div className="disp my-2 text-3xl font-extrabold">
-              {health.dependencies.postgres.latencyMs !== null
-                ? `${health.dependencies.postgres.latencyMs} ms`
-                : 'Unavailable'}
+        <div className="flex flex-col gap-4">
+          <div className="grid gap-4 sm:grid-cols-3">
+            <div className="ess-card p-6">
+              <div className="text-sm font-medium text-[var(--muted)]">Primary Database</div>
+              <div className="disp my-2 text-3xl font-extrabold">
+                {health.dependencies.postgres.latencyMs !== null
+                  ? `${health.dependencies.postgres.latencyMs} ms`
+                  : 'Unavailable'}
+              </div>
+              <StatusBadge status={health.dependencies.postgres.healthy ? 'HEALTHY' : 'ERROR'} />
             </div>
-            <StatusBadge status={health.dependencies.postgres.healthy ? 'HEALTHY' : 'ERROR'} />
-          </div>
-          <div className="ess-card p-6">
-            <div className="text-sm font-medium text-[var(--muted)]">Cache &amp; Rate-Limit Store</div>
-            <div className="disp my-2 text-3xl font-extrabold">
-              {health.dependencies.redis.latencyMs !== null
-                ? `${health.dependencies.redis.latencyMs} ms`
-                : 'Unavailable'}
+            <div className="ess-card p-6">
+              <div className="text-sm font-medium text-[var(--muted)]">Cache &amp; Rate-Limit Store</div>
+              <div className="disp my-2 text-3xl font-extrabold">
+                {health.dependencies.redis.latencyMs !== null
+                  ? `${health.dependencies.redis.latencyMs} ms`
+                  : 'Unavailable'}
+              </div>
+              <StatusBadge
+                status={health.dependencies.redis.healthy ? 'HEALTHY' : 'DISCONNECTED'}
+              />
             </div>
-            <StatusBadge
-              status={health.dependencies.redis.healthy ? 'HEALTHY' : 'DISCONNECTED'}
-            />
-          </div>
-          <div className="ess-card p-6">
-            <div className="text-sm font-medium text-[var(--muted)]">Google connections</div>
-            <div className="disp my-2 text-3xl font-extrabold">
-              {health.googleConnections.length}
+            <div className="ess-card p-6">
+              <div className="text-sm font-medium text-[var(--muted)]">Connected Cloud Orgs</div>
+              <div className="disp my-2 text-3xl font-extrabold">
+                {health.googleConnections.length + (health.unityConnections?.length ?? 0)}
+              </div>
+              <StatusBadge
+                status={
+                  health.googleConnections.length + (health.unityConnections?.length ?? 0) > 0
+                    ? 'CONNECTED'
+                    : 'NOT_CONFIGURED'
+                }
+                label={
+                  health.googleConnections.length + (health.unityConnections?.length ?? 0) > 0
+                    ? `${health.googleConnections.length} Google · ${health.unityConnections?.length ?? 0} Unity`
+                    : 'None connected'
+                }
+              />
             </div>
-            <StatusBadge
-              status={health.googleConnections.length > 0 ? 'CONNECTED' : 'NOT_CONFIGURED'}
-              label={
-                health.googleConnections.length > 0 ? 'Active' : 'None connected'
-              }
-            />
           </div>
+
+          <SyncReliabilityPanel />
         </div>
       ) : null}
 

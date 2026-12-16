@@ -5,6 +5,7 @@ import {
   PERMISSIONS,
   UpdateAdPlacementSchema,
   UpdateGameAdPolicySchema,
+  UpdateGameLiveOpsSchema,
   UpdateGlobalAdPolicySchema,
   UuidParamSchema,
 } from '@ess/shared';
@@ -227,6 +228,42 @@ export async function registerAdControlsRoutes(
       }
 
       return adControlsService.listKillSwitchEvents(parsed.data);
+    },
+  );
+
+  app.patch(
+    '/api/v1/publisher/ad-controls/games/:gameId/live-ops',
+    {
+      preHandler: [
+        guards.verifyCsrf,
+        guards.authenticateSession,
+        guards.requirePermission(PERMISSIONS.PUBLISHER_LIVEOPS_MANAGE),
+      ],
+    },
+    async (request, reply) => {
+      const params = UuidParamSchema.safeParse(request.params);
+      if (!params.success) {
+        return reply.code(400).send({ code: 'VALIDATION_ERROR', message: 'Invalid gameId.' });
+      }
+      const parsed = UpdateGameLiveOpsSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid Live-Ops remote configuration payload.',
+          details: parsed.error.flatten(),
+        });
+      }
+      const principal = request.principal!;
+      try {
+        return await adControlsService.updateGameLiveOps(params.data.gameId, parsed.data, {
+          userId: principal.userId,
+          email: principal.email,
+          ipAddress: request.ip,
+          userAgent: request.headers['user-agent'],
+        });
+      } catch (err) {
+        return handleAdControlsError(err, reply);
+      }
     },
   );
 }

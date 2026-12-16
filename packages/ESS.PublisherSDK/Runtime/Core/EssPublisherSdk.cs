@@ -27,10 +27,12 @@ namespace ESS.PublisherSDK.Core
         private readonly DiagnosticsClient _diagnostics;
         private readonly RewardVerifierClient _rewards;
         private readonly IAdMobAdapter _adapter;
+        private readonly UnityAdsLifecycleController _unityAds;
 
         public RemoteConfigManager Config => _configManager;
         public ConsentAndPrivacyController Privacy => _privacy;
         public AdLifecycleController Ads => _ads;
+        public UnityAdsLifecycleController UnityAds => _unityAds;
         public DiagnosticsClient Diagnostics => _diagnostics;
         public RewardVerifierClient Rewards => _rewards;
 
@@ -38,7 +40,8 @@ namespace ESS.PublisherSDK.Core
             EssSdkOptions options,
             IEssHttpTransport transport,
             IAdMobAdapter adMobAdapter,
-            IConfigCacheStore cacheStore)
+            IConfigCacheStore cacheStore,
+            IUnityAdsAdapter unityAdsAdapter = null)
         {
             options.Validate();
             _options = options;
@@ -53,6 +56,12 @@ namespace ESS.PublisherSDK.Core
             _privacy = new ConsentAndPrivacyController();
             bool isIos = string.Equals(options.Platform, "IOS", StringComparison.OrdinalIgnoreCase);
             _ads = new AdLifecycleController(_adapter, _privacy, options.UseTestAdsOnly, isIos);
+            _unityAds = new UnityAdsLifecycleController(
+                unityAdsAdapter,
+                _privacy,
+                options.UnityGameId,
+                options.UseUnityAdsTestMode,
+                isIos);
             _diagnostics = new DiagnosticsClient(options.BaseApiUrl, options.GameKey, options.SdkClientKey, _transport);
             _rewards = new RewardVerifierClient(options.BaseApiUrl, options.GameKey, options.SdkClientKey, _transport);
         }
@@ -177,11 +186,13 @@ namespace ESS.PublisherSDK.Core
                 {
                     _privacy.SetConsentStatus(state);
                     _ads.ApplyPayload(payload);
+                    _unityAds.ApplyPayload(payload);
                 });
                 return;
             }
 
             _ads.ApplyPayload(payload);
+            _unityAds.ApplyPayload(payload);
         }
     }
 }

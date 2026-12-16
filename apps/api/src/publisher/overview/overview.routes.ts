@@ -5,6 +5,7 @@ import type { PrismaClient } from '../../generated/prisma/client.js';
 import { checkRedisHealth } from '../../config/redis.js';
 import type { buildAuthGuards } from '../../core/auth/auth.middleware.js';
 import { serializeGameSummary } from '../../core/games/games.service.js';
+import type { BackgroundSchedulerService } from '../scheduler/background-scheduler.service.js';
 
 export async function registerPublisherOverviewRoutes(
   app: FastifyInstance,
@@ -12,9 +13,10 @@ export async function registerPublisherOverviewRoutes(
     prisma: PrismaClient;
     redis: Redis;
     guards: ReturnType<typeof buildAuthGuards>;
+    scheduler?: BackgroundSchedulerService;
   },
 ): Promise<void> {
-  const { prisma, redis, guards } = deps;
+  const { prisma, redis, guards, scheduler } = deps;
 
   async function buildOverviewPayload() {
     const [
@@ -31,6 +33,15 @@ export async function registerPublisherOverviewRoutes(
       recentAudit,
       connections,
       todayEarningsByCurrency,
+      podAgg,
+      activeTablesCount,
+      walletTxCount,
+      pendingChatReportsCount,
+      activeBansCount,
+      blockedAabGatesCount,
+      unityAdsConnections,
+      unityAdsAppsCount,
+      unityAdsPlacementsCount,
     ] = await Promise.all([
       prisma.game.count(),
       prisma.game.count({ where: { status: 'ACTIVE' } }),
@@ -76,7 +87,40 @@ export async function registerPublisherOverviewRoutes(
         },
         _sum: { estimatedEarningsMicros: true },
       }),
+      prisma.gameServerPod.aggregate({
+        where: { status: { in: ['HEALTHY', 'DEGRADED'] } },
+        _sum: { activePlayers: true },
+        _count: { id: true },
+      }),
+      prisma.liveTableSession.count({
+        where: { status: { in: ['WAITING', 'ACTIVE'] } },
+      }),
+      prisma.walletLedgerEntry.count(),
+      prisma.chatModerationReport.count({
+        where: { status: 'PENDING' },
+      }),
+      prisma.banRecord.count({
+        where: { status: 'ACTIVE' },
+      }),
+      prisma.preAabReleaseGate.count({
+        where: { releaseBlocked: true },
+      }),
+      prisma.unityAdsConnection.findMany({
+        select: {
+          id: true,
+          organizationId: true,
+          organizationName: true,
+          status: true,
+          lastVerifiedAt: true,
+          lastErrorCode: true,
+        },
+      }),
+      prisma.unityAdsApp.count(),
+      prisma.unityAdsPlacement.count({ where: { status: 'ACTIVE' } }),
     ]);
+
+    const { buildOverviewBusinessSnapshot } = await import('./business-overview.service.js');
+    const businessSnapshot = await buildOverviewBusinessSnapshot(prisma);
 
     const todayRevenueSummary =
       todayEarningsByCurrency.length > 0
@@ -102,11 +146,23 @@ export async function registerPublisherOverviewRoutes(
         globalKillSwitchActive: globalPolicy?.killSwitchActive ?? false,
         adsEnabledGlobally: globalPolicy?.adsEnabled ?? true,
         lastSyncAt: lastSucceededSync?.finishedAt?.toISOString() ?? null,
+        onlinePlayersCount: podAgg._sum.activePlayers ?? 0,
+        healthyPodsCount: podAgg._count.id ?? 0,
+        activeTablesCount,
+        walletTransactionsCount: walletTxCount,
+        pendingChatReportsCount,
+        activeBansCount,
+        blockedAabGatesCount,
+        unityAdsAppsCount,
+        unityAdsPlacementsCount,
       },
+      businessOverview: businessSnapshot.businessOverview,
+      integrationCoverage: businessSnapshot.integrationCoverage,
       revenueReadiness: {
         adMobConnected: connections.some((c) => c.provider === 'ADMOB' && c.status === 'CONNECTED'),
         playConnected: connections.some((c) => c.provider === 'PLAY' && c.status === 'CONNECTED'),
         ga4Connected: connections.some((c) => c.provider === 'GA4' && c.status === 'CONNECTED'),
+        unityAdsConnected: unityAdsConnections.some((c) => c.status === 'CONNECTED'),
         todayEstimatedRevenue: todayRevenueSummary,
         note: todayRevenueSummary
           ? 'Estimated daily AdMob revenue (reconciles until settlement).'
@@ -169,6 +225,17 @@ export async function registerPublisherOverviewRoutes(
           lastErrorMessage: true,
         },
       });
+      const unityConnections = await prisma.unityAdsConnection.findMany({
+        select: {
+          id: true,
+          organizationId: true,
+          organizationName: true,
+          status: true,
+          lastVerifiedAt: true,
+          lastErrorCode: true,
+          lastErrorMessage: true,
+        },
+      });
 
       return {
         status: dbHealthy ? 'HEALTHY' : 'DEGRADED',
@@ -181,6 +248,11 @@ export async function registerPublisherOverviewRoutes(
           ...c,
           lastVerifiedAt: c.lastVerifiedAt?.toISOString() ?? null,
         })),
+        unityConnections: unityConnections.map((c) => ({
+          ...c,
+          lastVerifiedAt: c.lastVerifiedAt?.toISOString() ?? null,
+        })),
+        ...(scheduler ? { scheduler: scheduler.getStatus() } : {}),
       };
     },
   );

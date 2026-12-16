@@ -1,28 +1,78 @@
 import { z } from 'zod';
 import {
+  AAB_GATE_STATUSES,
   AD_INTENSITY_PRESETS,
   AD_MEDIA_TYPES,
   ADMOB_SCOPE_TIERS,
+  ALERT_METRIC_TYPES,
+  ALERT_SEVERITIES,
   ALLOWED_AD_TYPES_BY_FORMAT,
   ANALYTICS_COMPARE_MODES,
   ANALYTICS_DATE_PRESETS,
   ANALYTICS_GROUP_BY,
   APPROVAL_STATUSES,
+  BAN_SCOPES,
+  BAN_STATUSES,
+  CHAT_REPORT_STATUSES,
   CREATABLE_AD_FORMATS,
+  CURRENCY_TYPES,
   DEVICE_ACK_STATUSES,
+  DUAL_OPERATOR_MODES,
   GAME_ENVIRONMENTS,
   GAME_PLATFORMS,
   GAME_STATUSES,
   KILL_SWITCH_ACTIONS,
   KILL_SWITCH_SCOPES,
+  LEDGER_TX_TYPES,
+  LIVE_TABLE_STATUSES,
+  MODERATION_ACTIONS,
+  NOTIFICATION_STATUSES,
   PLAY_RELEASE_TRACKS,
+  REPORT_SCHEDULE_CADENCES,
+  SCHEDULED_REPORT_FORMATS,
+  SCHEDULED_REPORT_SCOPES,
+  SERVER_POD_STATUSES,
+  SOCIAL_LOGIN_PROVIDERS,
+  UNITY_ADS_CREATABLE_FORMATS,
+  UNITY_ADS_FORMAT_ENUMS,
+  UNITY_ADS_PLATFORMS,
+  UNITY_ADS_STORES,
+  UNITY_ADS_TEST_MODES,
 } from './enums.js';
 
 export const LoginSchema = z.object({
   email: z.string().trim().email().max(254),
   password: z.string().min(1).max(256),
+  totpCode: z.string().trim().min(6).max(32).optional(),
 });
 export type LoginInput = z.infer<typeof LoginSchema>;
+
+export const MfaChallengeVerifySchema = z.object({
+  mfaChallengeToken: z.string().trim().min(16).max(1024),
+  code: z.string().trim().min(6).max(32),
+});
+export type MfaChallengeVerifyInput = z.infer<typeof MfaChallengeVerifySchema>;
+
+export const MfaEnableSchema = z.object({
+  setupToken: z.string().trim().min(16).max(1024),
+  code: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit authenticator code'),
+});
+export type MfaEnableInput = z.infer<typeof MfaEnableSchema>;
+
+export const MfaDisableSchema = z.object({
+  password: z.string().min(1).max(256),
+  code: z.string().trim().min(6).max(32),
+});
+export type MfaDisableInput = z.infer<typeof MfaDisableSchema>;
+
+const HttpsImageUrlSchema = z
+  .string()
+  .trim()
+  .max(512)
+  .regex(
+    /^https:\/\/(?!localhost(?:[:/]|$)|127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|\[?::1\]?)[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(?::\d+)?\/\S+$/,
+    'Icon URL must be a public HTTPS image URL',
+  );
 
 export const CreateGameSchema = z.object({
   gameKey: z
@@ -47,6 +97,7 @@ export const CreateGameSchema = z.object({
   platform: z.enum(GAME_PLATFORMS).default('ANDROID'),
   environment: z.enum(GAME_ENVIRONMENTS).default('PRODUCTION'),
   unityVersion: z.string().trim().max(40).optional().or(z.literal('')),
+  iconUrl: HttpsImageUrlSchema.optional().or(z.literal('')),
 });
 export type CreateGameInput = z.infer<typeof CreateGameSchema>;
 
@@ -68,6 +119,7 @@ export const UpdateGameSchema = z.object({
   environment: z.enum(GAME_ENVIRONMENTS).optional(),
   status: z.enum(GAME_STATUSES).optional(),
   unityVersion: z.string().trim().max(40).nullable().optional(),
+  iconUrl: HttpsImageUrlSchema.nullable().optional(),
 });
 export type UpdateGameInput = z.infer<typeof UpdateGameSchema>;
 
@@ -213,9 +265,11 @@ export const MapAdUnitPlacementSchema = z.object({
     .trim()
     .min(2)
     .max(80)
-    .regex(/^[a-z0-9][a-z0-9_-]*$/),
+    .regex(/^[a-z0-9][a-z0-9_-]*$/, 'Placement key must be lowercase alphanumeric with dashes/underscores'),
   placementDisplayName: z.string().trim().min(2).max(120).optional(),
   description: z.string().trim().max(300).optional(),
+  cooldownSeconds: z.coerce.number().int().min(0).max(86_400).nullable().optional(),
+  maxPerSession: z.coerce.number().int().min(0).max(100).nullable().optional(),
   isPrimary: z.boolean().default(true),
   createConfigDraft: z.boolean().default(true),
 });
@@ -288,6 +342,7 @@ export const UpdateGameAdPolicySchema = z
     excludePremiumUsers: z.boolean(),
     requireConsent: z.boolean(),
     customRules: GameAdCustomRulesSchema.optional(),
+    liveOpsConfig: z.lazy(() => LiveOpsConfigSchema).optional(),
   })
   .superRefine((val, ctx) => {
     const blockedSet = new Set(val.blockedCountries);
@@ -454,6 +509,7 @@ export const SyncAnalyticsSchema = z.object({
   startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   includeGa4: z.boolean().default(true),
+  includeUnity: z.boolean().default(true),
 });
 export type SyncAnalyticsInput = z.infer<typeof SyncAnalyticsSchema>;
 
@@ -512,3 +568,398 @@ export const VerifyPlayPurchaseSchema = z.object({
   playerId: z.string().trim().max(128).optional(),
 });
 export type VerifyPlayPurchaseInput = z.infer<typeof VerifyPlayPurchaseSchema>;
+
+export const LiveOpsConfigSchema = z.object({
+  maintenanceMode: z.boolean().default(false),
+  maintenanceMessage: z.string().trim().max(280).nullable().optional(),
+  coinMultiplier: z.coerce.number().min(0.1).max(10).default(1),
+  botWaitSeconds: z.coerce.number().int().min(0).max(300).default(15),
+  minSupportedVersion: z.string().trim().max(32).nullable().optional(),
+  forceUpdateUrl: z
+    .string()
+    .trim()
+    .max(500)
+    .refine((v) => !v || /^https?:\/\//i.test(v), 'Force update URL must start with http:// or https://')
+    .nullable()
+    .optional(),
+  inGameAnnouncement: z.string().trim().max(400).nullable().optional(),
+});
+export type LiveOpsConfigInput = z.infer<typeof LiveOpsConfigSchema>;
+
+export const UpdateGameLiveOpsSchema = z.object({
+  liveOpsConfig: LiveOpsConfigSchema,
+  publishNote: z.string().trim().max(300).optional(),
+  publishNow: z.boolean().default(false),
+});
+export type UpdateGameLiveOpsInput = z.infer<typeof UpdateGameLiveOpsSchema>;
+
+export const PodsQuerySchema = z.object({
+  gameId: z.string().uuid().optional(),
+  status: z.enum(SERVER_POD_STATUSES).optional(),
+  region: z.string().trim().max(64).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+});
+export type PodsQuery = z.infer<typeof PodsQuerySchema>;
+
+export const LiveTablesQuerySchema = z.object({
+  gameId: z.string().uuid().optional(),
+  status: z.enum(LIVE_TABLE_STATUSES).optional(),
+  search: z.string().trim().max(120).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+});
+export type LiveTablesQuery = z.infer<typeof LiveTablesQuerySchema>;
+
+export const SdkPodHeartbeatSchema = z.object({
+  podKey: z.string().trim().min(2).max(120),
+  region: z.string().trim().min(2).max(64).default('ap-south-1'),
+  status: z.enum(SERVER_POD_STATUSES).default('HEALTHY'),
+  activePlayers: z.coerce.number().int().min(0).max(1_000_000).default(0),
+  activeTables: z.coerce.number().int().min(0).max(500_000).default(0),
+  cpuPercent: z.coerce.number().min(0).max(100).optional(),
+  memoryPercent: z.coerce.number().min(0).max(100).optional(),
+  latencyMs: z.coerce.number().int().min(0).max(60_000).optional(),
+  appVersion: z.string().trim().max(32).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+});
+export type SdkPodHeartbeatInput = z.infer<typeof SdkPodHeartbeatSchema>;
+
+export const SdkSyncTablesSchema = z.object({
+  podKey: z.string().trim().min(2).max(120),
+  tables: z
+    .array(
+      z.object({
+        tableKey: z.string().trim().min(2).max(120),
+        modeKey: z.string().trim().min(1).max(64).default('classic'),
+        status: z.enum(LIVE_TABLE_STATUSES).default('ACTIVE'),
+        playerCount: z.coerce.number().int().min(0).max(1000).default(0),
+        maxPlayers: z.coerce.number().int().min(1).max(1000).default(4),
+        startedAt: z.string().datetime().optional(),
+        endedAt: z.string().datetime().nullable().optional(),
+      }),
+    )
+    .max(200),
+});
+export type SdkSyncTablesInput = z.infer<typeof SdkSyncTablesSchema>;
+
+export const SdkTelemetryEventSchema = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  downloads: z.coerce.number().int().min(0).max(10_000_000).default(0),
+  matchesPlayed: z.coerce.number().int().min(0).max(100_000_000).default(0),
+  adsWatched: z.coerce.number().int().min(0).max(100_000_000).default(0),
+  activePlayers: z.coerce.number().int().min(0).max(100_000_000).default(0),
+  socialLogins: z
+    .record(z.string(), z.coerce.number().int().min(0))
+    .refine(
+      (rec) => Object.keys(rec).every((k) => (SOCIAL_LOGIN_PROVIDERS as readonly string[]).includes(k)),
+      'Invalid social login provider key',
+    )
+    .optional(),
+  subscriptionPlanKey: z.string().trim().max(64).optional(),
+  subscriptionPlanName: z.string().trim().max(120).optional(),
+  activeSubscribersDelta: z.coerce.number().int().min(-1_000_000).max(1_000_000).optional(),
+  mrrMinorDelta: z.coerce.number().int().min(-1_000_000_000).max(1_000_000_000).optional(),
+  currencyCode: z.string().trim().toUpperCase().length(3).default('USD'),
+});
+export type SdkTelemetryEventInput = z.infer<typeof SdkTelemetryEventSchema>;
+
+export const PlayersQuerySchema = z.object({
+  gameId: z.string().uuid().optional(),
+  loginProvider: z.enum(SOCIAL_LOGIN_PROVIDERS).optional(),
+  countryCode: CountryCodeSchema.optional(),
+  standing: z.enum(['GOOD', 'MUTED', 'BANNED']).optional(),
+  search: z.string().trim().max(120).optional(),
+  sortBy: z.enum(['level', 'trophies', 'coins', 'lastSeenAt']).default('lastSeenAt'),
+  sortOrder: z.enum(['asc', 'desc']).default('desc'),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+});
+export type PlayersQuery = z.infer<typeof PlayersQuerySchema>;
+
+export const AdjustPlayerWalletSchema = z.object({
+  gameId: z.string().uuid().optional(),
+  currencyType: z.enum(CURRENCY_TYPES).default('COINS'),
+  txType: z.enum(['ADMIN_GRANT', 'ADMIN_DEDUCT']).default('ADMIN_GRANT'),
+  amount: z.coerce.number().int().min(1).max(1_000_000_000),
+  reason: z.string().trim().min(3).max(300),
+  idempotencyKey: z.string().trim().min(6).max(128).optional(),
+});
+export type AdjustPlayerWalletInput = z.infer<typeof AdjustPlayerWalletSchema>;
+
+export const WalletLedgerQuerySchema = z.object({
+  gameId: z.string().uuid().optional(),
+  playerId: z.string().uuid().optional(),
+  currencyType: z.enum(CURRENCY_TYPES).optional(),
+  txType: z.enum(LEDGER_TX_TYPES).optional(),
+  search: z.string().trim().max(120).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+});
+export type WalletLedgerQuery = z.infer<typeof WalletLedgerQuerySchema>;
+
+export const SdkPlayerSyncSchema = z.object({
+  externalPlayerId: z.string().trim().min(2).max(128),
+  displayName: z.string().trim().min(1).max(120).optional(),
+  loginProvider: z.enum(SOCIAL_LOGIN_PROVIDERS).default('GUEST'),
+  countryCode: CountryCodeSchema.optional(),
+  level: z.coerce.number().int().min(1).max(100_000).optional(),
+  trophies: z.coerce.number().int().min(0).max(10_000_000).optional(),
+  ranking: z.coerce.number().int().min(1).max(100_000_000).nullable().optional(),
+  appVersion: z.string().trim().max(32).optional(),
+  deviceId: z.string().trim().max(256).optional(),
+  ipAddress: z.string().trim().max(128).optional(),
+});
+export type SdkPlayerSyncInput = z.infer<typeof SdkPlayerSyncSchema>;
+
+export const BansQuerySchema = z.object({
+  gameId: z.string().uuid().optional(),
+  scope: z.enum(BAN_SCOPES).optional(),
+  status: z.enum(BAN_STATUSES).optional(),
+  search: z.string().trim().max(120).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+});
+export type BansQuery = z.infer<typeof BansQuerySchema>;
+
+export const CreateBanSchema = z.object({
+  gameId: z.string().uuid().nullable().optional(),
+  playerId: z.string().uuid().nullable().optional(),
+  scope: z.enum(BAN_SCOPES),
+  targetValue: z.string().trim().min(2).max(256),
+  reason: z.string().trim().min(3).max(400),
+  expiresAt: z.string().datetime().nullable().optional(),
+});
+export type CreateBanInput = z.infer<typeof CreateBanSchema>;
+
+export const RevokeBanSchema = z.object({
+  reason: z.string().trim().min(3).max(300),
+});
+export type RevokeBanInput = z.infer<typeof RevokeBanSchema>;
+
+export const ChatReportsQuerySchema = z.object({
+  gameId: z.string().uuid().optional(),
+  status: z.enum(CHAT_REPORT_STATUSES).optional(),
+  search: z.string().trim().max(120).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+});
+export type ChatReportsQuery = z.infer<typeof ChatReportsQuerySchema>;
+
+export const ResolveChatReportSchema = z.object({
+  action: z.enum(['MUTE', 'SHADOW_MUTE', 'BAN', 'DISMISS']),
+  muteMinutes: z.coerce.number().int().min(1).max(43_200).optional(),
+  resolutionNotes: z.string().trim().max(400).optional(),
+});
+export type ResolveChatReportInput = z.infer<typeof ResolveChatReportSchema>;
+
+export const SdkBanCheckSchema = z.object({
+  externalPlayerId: z.string().trim().min(1).max(128).optional(),
+  deviceId: z.string().trim().min(1).max(256).optional(),
+  deviceIdHash: z.string().trim().max(128).optional(),
+  ipAddress: z.string().trim().max(128).optional(),
+});
+export type SdkBanCheckInput = z.infer<typeof SdkBanCheckSchema>;
+
+export const SdkChatReportSchema = z.object({
+  reporterPlayerId: z.string().trim().min(1).max(128),
+  reportedPlayerId: z.string().trim().min(1).max(128),
+  reportedPlayerName: z.string().trim().max(120).optional(),
+  tableKey: z.string().trim().max(120).optional(),
+  messageText: z.string().trim().min(1).max(500),
+  reportReason: z.string().trim().min(2).max(240),
+  chatContext: z
+    .array(
+      z.object({
+        senderId: z.string().trim().max(128),
+        senderName: z.string().trim().max(120).optional(),
+        text: z.string().trim().max(500),
+        sentAt: z.string().max(64).optional(),
+      }),
+    )
+    .max(25)
+    .optional(),
+});
+export type SdkChatReportInput = z.infer<typeof SdkChatReportSchema>;
+
+export const PreAabGateQuerySchema = z.object({
+  gameId: z.string().uuid().optional(),
+  status: z.enum(AAB_GATE_STATUSES).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+});
+export type PreAabGateQuery = z.infer<typeof PreAabGateQuerySchema>;
+
+export const RunPreAabGateSchema = z.object({
+  gameId: z.string().uuid(),
+  track: z.enum(PLAY_RELEASE_TRACKS).default('production'),
+  versionCode: z.coerce.number().int().min(1),
+  versionName: z.string().trim().min(1).max(64),
+  aabSizeBytes: z.coerce.number().int().min(1).max(2_000_000_000),
+  notes: z.string().trim().max(400).optional(),
+  overrideBlock: z.boolean().default(false),
+});
+export type RunPreAabGateInput = z.infer<typeof RunPreAabGateSchema>;
+
+export const ConnectUnityAdsOrgSchema = z.object({
+  organizationId: z
+    .string()
+    .trim()
+    .regex(/^\d{4,32}$/, 'Unity Organization Core ID must be numeric (e.g. 13470006790802)'),
+  organizationName: z.string().trim().min(1).max(160).optional(),
+  keyId: z.string().trim().min(4).max(160).optional(),
+  secretKey: z.string().trim().min(8).max(512).optional(),
+  statsApiKey: z.string().trim().min(8).max(512).optional(),
+});
+export type ConnectUnityAdsOrgInput = z.infer<typeof ConnectUnityAdsOrgSchema>;
+
+export const SyncUnityAdsSchema = z.object({
+  connectionId: z.string().uuid().optional(),
+  includeStats: z.boolean().default(true),
+  startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+});
+export type SyncUnityAdsInput = z.infer<typeof SyncUnityAdsSchema>;
+
+export const CreateUnityAdsAppSchema = z.object({
+  connectionId: z.string().uuid().optional(),
+  name: z.string().trim().min(2).max(160),
+  platform: z.enum(UNITY_ADS_PLATFORMS),
+  store: z.enum(UNITY_ADS_STORES).optional(),
+  storeId: z.string().trim().max(255).optional(),
+  iconUrl: z.string().trim().url().max(500).optional(),
+  projectId: z.string().uuid().optional(),
+  projectName: z.string().trim().min(1).max(160).optional(),
+  coppa: z.boolean().optional(),
+  mixedAudience: z.boolean().optional(),
+  gameId: z.string().uuid().optional(),
+  dryrun: z.boolean().default(false),
+});
+export type CreateUnityAdsAppInput = z.infer<typeof CreateUnityAdsAppSchema>;
+
+export const UpdateUnityAdsAppTestModeSchema = z.object({
+  testMode: z.enum(UNITY_ADS_TEST_MODES).nullable(),
+  dryrun: z.boolean().default(false),
+});
+export type UpdateUnityAdsAppTestModeInput = z.infer<typeof UpdateUnityAdsAppTestModeSchema>;
+
+export const MapUnityAdsAppToGameSchema = z.object({
+  gameId: z.string().uuid().nullable(),
+});
+export type MapUnityAdsAppToGameInput = z.infer<typeof MapUnityAdsAppToGameSchema>;
+
+export const CreateUnityAdsPlacementSchema = z.object({
+  unityAdsAppId: z.string().uuid(),
+  name: z.string().trim().min(2).max(120),
+  adFormat: z.enum(UNITY_ADS_CREATABLE_FORMATS),
+  bannerRefreshRate: z.coerce.number().int().min(10).max(120).optional(),
+  dryrun: z.boolean().default(false),
+  idempotencyKey: z.string().trim().min(8).max(160).optional(),
+});
+export type CreateUnityAdsPlacementInput = z.infer<typeof CreateUnityAdsPlacementSchema>;
+
+export const UnityAdsPlacementDryRunSchema = z.object({
+  dryrun: z.boolean().default(false),
+});
+export type UnityAdsPlacementDryRunInput = z.infer<typeof UnityAdsPlacementDryRunSchema>;
+
+export const UnityAdsStatsQuerySchema = z.object({
+  connectionId: z.string().uuid().optional(),
+  gameId: z.string().uuid().optional(),
+  startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  adFormat: z.enum(UNITY_ADS_FORMAT_ENUMS).optional(),
+  platform: z.string().trim().max(32).optional(),
+  countryCode: z.string().trim().toUpperCase().regex(/^[A-Z]{2}$/).optional(),
+});
+export type UnityAdsStatsQuery = z.infer<typeof UnityAdsStatsQuerySchema>;
+
+export const CreateAlertRuleSchema = z.object({
+  name: z.string().trim().min(3).max(160),
+  description: z.string().trim().max(500).optional(),
+  metricType: z.enum(ALERT_METRIC_TYPES),
+  severity: z.enum(ALERT_SEVERITIES).default('HIGH'),
+  gameId: z.string().uuid().nullable().optional(),
+  thresholdNumeric: z.coerce.number().min(0).max(1_000_000),
+  lookbackHours: z.coerce.number().int().min(1).max(720).default(24),
+  cooldownMinutes: z.coerce.number().int().min(5).max(43_200).default(180),
+  isEnabled: z.boolean().default(true),
+});
+export type CreateAlertRuleInput = z.infer<typeof CreateAlertRuleSchema>;
+
+export const UpdateAlertRuleSchema = z.object({
+  name: z.string().trim().min(3).max(160).optional(),
+  description: z.string().trim().max(500).nullable().optional(),
+  severity: z.enum(ALERT_SEVERITIES).optional(),
+  thresholdNumeric: z.coerce.number().min(0).max(1_000_000).optional(),
+  lookbackHours: z.coerce.number().int().min(1).max(720).optional(),
+  cooldownMinutes: z.coerce.number().int().min(5).max(43_200).optional(),
+  isEnabled: z.boolean().optional(),
+});
+export type UpdateAlertRuleInput = z.infer<typeof UpdateAlertRuleSchema>;
+
+export const NotificationsQuerySchema = z.object({
+  status: z.enum(NOTIFICATION_STATUSES).optional(),
+  severity: z.enum(ALERT_SEVERITIES).optional(),
+  unreadOnly: z.coerce.boolean().optional(),
+  gameId: z.string().uuid().optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(30),
+});
+export type NotificationsQuery = z.infer<typeof NotificationsQuerySchema>;
+
+export const UpdateNotificationStatusSchema = z.object({
+  status: z.enum(['ACKNOWLEDGED', 'RESOLVED']).optional(),
+  isRead: z.boolean().optional(),
+});
+export type UpdateNotificationStatusInput = z.infer<typeof UpdateNotificationStatusSchema>;
+
+export const PlayPortfolioSyncSchema = z.object({
+  gameIds: z.array(z.string().uuid()).max(25).optional(),
+});
+export type PlayPortfolioSyncInput = z.infer<typeof PlayPortfolioSyncSchema>;
+
+export const ComputeReconciliationSchema = z.object({
+  datePreset: z.enum(ANALYTICS_DATE_PRESETS).default('last_30_days'),
+  startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  gameId: z.string().uuid().optional(),
+});
+export type ComputeReconciliationInput = z.infer<typeof ComputeReconciliationSchema>;
+
+export const CohortAnalyticsQuerySchema = z.object({
+  datePreset: z.enum(ANALYTICS_DATE_PRESETS).default('last_30_days'),
+  startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  gameId: z.string().uuid().optional(),
+});
+export type CohortAnalyticsQuery = z.infer<typeof CohortAnalyticsQuerySchema>;
+
+export const CreateScheduledReportSchema = z.object({
+  name: z.string().trim().min(3).max(160),
+  scope: z.enum(SCHEDULED_REPORT_SCOPES).default('games'),
+  format: z.enum(SCHEDULED_REPORT_FORMATS).default('csv'),
+  cadence: z.enum(REPORT_SCHEDULE_CADENCES).default('WEEKLY'),
+  datePreset: z.enum(ANALYTICS_DATE_PRESETS).default('last_7_days'),
+  gameId: z.string().uuid().nullable().optional(),
+  isEnabled: z.boolean().default(true),
+  recipientNote: z.string().trim().max(255).optional(),
+});
+export type CreateScheduledReportInput = z.infer<typeof CreateScheduledReportSchema>;
+
+export const UpdateScheduledReportSchema = z.object({
+  name: z.string().trim().min(3).max(160).optional(),
+  scope: z.enum(SCHEDULED_REPORT_SCOPES).optional(),
+  format: z.enum(SCHEDULED_REPORT_FORMATS).optional(),
+  cadence: z.enum(REPORT_SCHEDULE_CADENCES).optional(),
+  datePreset: z.enum(ANALYTICS_DATE_PRESETS).optional(),
+  gameId: z.string().uuid().nullable().optional(),
+  isEnabled: z.boolean().optional(),
+  recipientNote: z.string().trim().max(255).nullable().optional(),
+});
+export type UpdateScheduledReportInput = z.infer<typeof UpdateScheduledReportSchema>;
+
+export const UpdateGovernancePolicySchema = z.object({
+  dualOperatorMode: z.enum(DUAL_OPERATOR_MODES),
+  requireAdminMfa: z.boolean().default(false),
+});
+export type UpdateGovernancePolicyInput = z.infer<typeof UpdateGovernancePolicySchema>;

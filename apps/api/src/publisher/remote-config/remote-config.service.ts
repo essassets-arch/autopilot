@@ -11,6 +11,7 @@ import {
 import type { Prisma, PrismaClient } from '../../generated/prisma/client.js';
 import type { AppEnv } from '../../config/env.js';
 import { recordAuditEvent } from '../../core/audit/audit.service.js';
+import { getGovernanceSummary } from '../../core/auth/governance.service.js';
 import {
   canonicalJsonStringify,
   sha256Hex,
@@ -19,6 +20,11 @@ import {
   verifyPayloadEd25519,
 } from '../../core/secrets/crypto.service.js';
 import { AdControlsService } from '../ad-controls/ad-controls.service.js';
+import {
+  buildPlacementPayloadMap,
+  buildUnityAdsConfigSection,
+  isGameplayBannerPlacement,
+} from '../shared/placement-payload.js';
 
 export interface RemoteConfigActor {
   userId: string;
@@ -34,11 +40,13 @@ export class RemoteConfigError extends Error {
       | 'CONFLICT'
       | 'VALIDATION_ERROR'
       | 'FORBIDDEN'
+      | 'SELF_APPROVAL_BLOCKED'
       | 'SIGNING_KEY_NOT_CONFIGURED'
       | 'APPROVAL_REQUIRED'
       | 'NO_PUBLISHED_CONFIG'
       | 'CONFIG_EXPIRED'
-      | 'UNAUTHORIZED',
+      | 'UNAUTHORIZED'
+      | 'GAMEPLAY_BANNER_LOCK_VIOLATION',
     public readonly statusCode: number,
     message: string,
   ) {
@@ -115,50 +123,36 @@ export class RemoteConfigService {
     const adControls = new AdControlsService(this.prisma);
     const detail = await adControls.getGameControl(gameId);
 
-    const effective = detail.game.effectivePolicy;
-    const placementMap: Record<string, unknown> = {};
-    for (const p of detail.game.placements) {
-      const primary = p.mappedUnits.find((m) => m.isPrimary) ?? p.mappedUnits[0];
-      const formatKilled =
-        effective.killedFormats.includes(p.adFormat) ||
-        !effective.enabledFormats.includes(p.adFormat);
-      placementMap[p.placementKey] = {
-        format: p.adFormat,
-        enabled: effective.adsEnabled && p.enabled && !formatKilled,
-        adUnitId: primary?.googleAdUnitId ?? null,
-        rewardItem: null,
-        rewardAmount: null,
-        cooldownSeconds:
-          p.cooldownSeconds !== null
-            ? Math.max(p.cooldownSeconds, effective.cooldownSeconds)
-            : effective.cooldownSeconds,
-        maxPerSession:
-          p.maxPerSession !== null
-            ? Math.min(p.maxPerSession, effective.sessionCap)
-            : effective.sessionCap,
-      };
-    }
-
-    // Re-read reward info from placements with full unit metadata
-    const dbPlacements = await this.prisma.adPlacement.findMany({
-      where: { gameId },
-      orderBy: { placementKey: 'asc' },
-      include: {
-        mappings: {
-          where: { active: true },
-          include: { adMobAdUnit: true },
+    const [dbPlacements, unityApps] = await Promise.all([
+      this.prisma.adPlacement.findMany({
+        where: { gameId },
+        orderBy: { placementKey: 'asc' },
+        include: {
+          mappings: {
+            where: { active: true },
+            include: {
+              adMobAdUnit: {
+                include: { adMobApp: { select: { platform: true } } },
+              },
+            },
+          },
         },
-      },
-    });
-    for (const p of dbPlacements) {
-      const primary = p.mappings.find((m) => m.isPrimary) ?? p.mappings[0];
-      const existingEntry = (placementMap[p.placementKey] ?? {}) as Record<string, unknown>;
-      placementMap[p.placementKey] = {
-        ...existingEntry,
-        rewardItem: primary?.adMobAdUnit.rewardItem ?? null,
-        rewardAmount: primary?.adMobAdUnit.rewardAmount ?? null,
-      };
-    }
+      }),
+      this.prisma.unityAdsApp.findMany({
+        where: { gameId },
+        select: {
+          platform: true,
+          unityGameId: true,
+          testMode: true,
+          placements: {
+            select: { placementKey: true, adFormat: true, status: true },
+          },
+        },
+      }),
+    ]);
+    const effective = detail.game.effectivePolicy;
+    const placementMap = buildPlacementPayloadMap(dbPlacements, effective);
+    const unityAdsSection = buildUnityAdsConfigSection(unityApps, effective);
 
     const payloadJson = {
       schemaVersion: 1,
@@ -179,9 +173,12 @@ export class RemoteConfigService {
         excludePremiumUsers: effective.excludePremiumUsers,
         requireConsent: effective.requireConsent,
         childDirectedDefault: effective.childDirectedDefault,
+        gameplayBannerLocked: true,
         rewardedRules: effective.customRules,
       },
       placements: placementMap,
+      ...(unityAdsSection ? { unityAds: unityAdsSection } : {}),
+      liveOps: detail.game.adPolicy.liveOpsConfig,
     };
 
     const canonical = canonicalJsonStringify(payloadJson);
@@ -247,7 +244,7 @@ export class RemoteConfigService {
     }
 
     const skip = (page - 1) * pageSize;
-    const [total, versions, latestPublished, deviceAcks, ackGroups] = await Promise.all([
+    const [total, versions, latestPublished, deviceAcks, ackGroups, allAcksForAdoption] = await Promise.all([
       this.prisma.remoteConfigVersion.count({ where: { gameId } }),
       this.prisma.remoteConfigVersion.findMany({
         where: { gameId },
@@ -270,6 +267,7 @@ export class RemoteConfigService {
           publishedAt: true,
           expiresAt: true,
           payloadSha256: true,
+          payloadJson: true,
         },
       }),
       this.prisma.deviceConfigAck.findMany({
@@ -281,6 +279,16 @@ export class RemoteConfigService {
         by: ['status'],
         where: { gameId },
         _count: { _all: true },
+      }),
+      this.prisma.deviceConfigAck.findMany({
+        where: { gameId },
+        select: {
+          deviceIdHash: true,
+          configVersion: true,
+          status: true,
+          platform: true,
+          acknowledgedAt: true,
+        },
       }),
     ]);
 
@@ -317,6 +325,72 @@ export class RemoteConfigService {
       ackSummary[row.status] = row._count._all;
     }
 
+    const distinctDevices = new Set(allAcksForAdoption.map((a) => a.deviceIdHash));
+    const latestPublishedStr = latestPublished?.versionNumber.toString() ?? null;
+    const adoptedDevicesOnLatest = latestPublishedStr
+      ? new Set(
+          allAcksForAdoption
+            .filter(
+              (a) =>
+                a.configVersion.toString() === latestPublishedStr && a.status === 'APPLIED',
+            )
+            .map((a) => a.deviceIdHash),
+        ).size
+      : 0;
+
+    const acksByVersionMap = new Map<
+      string,
+      {
+        configVersion: string;
+        totalAcks: number;
+        applied: number;
+        rejectedSignature: number;
+        rejectedSchema: number;
+        offlineCache: number;
+        platforms: Set<string>;
+        lastAckAt: Date;
+      }
+    >();
+    for (const ack of allAcksForAdoption) {
+      const ver = ack.configVersion.toString();
+      const entry = acksByVersionMap.get(ver) ?? {
+        configVersion: ver,
+        totalAcks: 0,
+        applied: 0,
+        rejectedSignature: 0,
+        rejectedSchema: 0,
+        offlineCache: 0,
+        platforms: new Set<string>(),
+        lastAckAt: ack.acknowledgedAt,
+      };
+      entry.totalAcks++;
+      if (ack.status === 'APPLIED') entry.applied++;
+      else if (ack.status === 'REJECTED_SIGNATURE') entry.rejectedSignature++;
+      else if (ack.status === 'REJECTED_SCHEMA') entry.rejectedSchema++;
+      else if (ack.status === 'OFFLINE_CACHE') entry.offlineCache++;
+      entry.platforms.add(ack.platform);
+      if (ack.acknowledgedAt > entry.lastAckAt) {
+        entry.lastAckAt = ack.acknowledgedAt;
+      }
+      acksByVersionMap.set(ver, entry);
+    }
+
+    const topCandidate = versions[0] ?? null;
+    let rolloutStage:
+      | 'NO_CONFIG'
+      | 'DRAFT_ONLY'
+      | 'PENDING_APPROVAL'
+      | 'APPROVED_READY_TO_PUBLISH'
+      | 'PUBLISHED_AWAITING_DEVICES'
+      | 'ADOPTED' = 'NO_CONFIG';
+    if (latestPublished) {
+      rolloutStage = adoptedDevicesOnLatest > 0 ? 'ADOPTED' : 'PUBLISHED_AWAITING_DEVICES';
+    } else if (topCandidate) {
+      if (topCandidate.status === 'PENDING_APPROVAL') rolloutStage = 'PENDING_APPROVAL';
+      else if (topCandidate.status === 'APPROVED') rolloutStage = 'APPROVED_READY_TO_PUBLISH';
+      else rolloutStage = 'DRAFT_ONLY';
+    }
+
     return {
       game: {
         ...game,
@@ -327,11 +401,39 @@ export class RemoteConfigService {
       latestPublished: latestPublished
         ? {
             ...latestPublished,
+            id: latestPublished.id,
             versionNumber: latestPublished.versionNumber.toString(),
+            signingKeyId: latestPublished.signingKeyId,
+            payloadSha256: latestPublished.payloadSha256,
+            payloadJson: latestPublished.payloadJson,
             publishedAt: latestPublished.publishedAt?.toISOString() ?? null,
             expiresAt: latestPublished.expiresAt?.toISOString() ?? null,
           }
         : null,
+      rolloutSummary: {
+        rolloutStage,
+        latestVersionNumber: topCandidate?.versionNumber.toString() ?? null,
+        latestPublishedVersion: latestPublishedStr,
+        totalAckReports: allAcksForAdoption.length,
+        distinctDevicesAcked: distinctDevices.size,
+        latestPublishedAdoptedDevices: adoptedDevicesOnLatest,
+        adoptionRatePct:
+          distinctDevices.size > 0 && latestPublished
+            ? ((adoptedDevicesOnLatest / distinctDevices.size) * 100).toFixed(1)
+            : null,
+        byVersion: Array.from(acksByVersionMap.values())
+          .sort((a, b) => Number(b.configVersion) - Number(a.configVersion))
+          .map((e) => ({
+            configVersion: e.configVersion,
+            totalAcks: e.totalAcks,
+            applied: e.applied,
+            rejectedSignature: e.rejectedSignature,
+            rejectedSchema: e.rejectedSchema,
+            offlineCache: e.offlineCache,
+            platforms: Array.from(e.platforms),
+            lastAckAt: e.lastAckAt.toISOString(),
+          })),
+      },
       items: versions.map((v) => {
         const appr = approvalByEntity.get(v.id);
         return {
@@ -466,7 +568,7 @@ export class RemoteConfigService {
     }
 
     const skip = (query.page - 1) * query.pageSize;
-    const [total, items] = await Promise.all([
+    const [total, items, governance] = await Promise.all([
       this.prisma.approvalRequest.count({ where }),
       this.prisma.approvalRequest.findMany({
         where,
@@ -478,6 +580,7 @@ export class RemoteConfigService {
           reviewedByUser: { select: { email: true, name: true } },
         },
       }),
+      getGovernanceSummary(this.prisma),
     ]);
 
     const configIds = items
@@ -532,6 +635,7 @@ export class RemoteConfigService {
           status: item.status,
           reason: item.reason,
           reviewNotes: item.reviewNotes,
+          requestedByUserId: item.requestedByUserId,
           requestedByEmail: item.requestedByUser.email,
           reviewedByEmail: item.reviewedByUser?.email ?? null,
           createdAt: item.createdAt.toISOString(),
@@ -558,6 +662,7 @@ export class RemoteConfigService {
             : null,
         };
       }),
+      governance,
       pagination: {
         page: query.page,
         pageSize: query.pageSize,
@@ -572,7 +677,14 @@ export class RemoteConfigService {
     input: ReviewApprovalInput,
     actor: RemoteConfigActor,
   ) {
-    return this.prisma.$transaction(async (tx) => {
+    let blockedSelfApprovalMeta: {
+      approvalId: string;
+      entityType: string;
+      mode: string;
+      activeApproverCount: number;
+    } | null = null;
+
+    const txResult = await this.prisma.$transaction(async (tx) => {
       const approval = await tx.approvalRequest.findUnique({
         where: { id: approvalId },
       });
@@ -585,6 +697,19 @@ export class RemoteConfigService {
           409,
           `Approval request has already been reviewed (${approval.status}).`,
         );
+      }
+
+      if (input.decision === 'APPROVED' && approval.requestedByUserId === actor.userId) {
+        const governance = await getGovernanceSummary(tx);
+        if (governance.dualOperatorEnforcedNow) {
+          blockedSelfApprovalMeta = {
+            approvalId: approval.id,
+            entityType: approval.entityType,
+            mode: governance.dualOperatorMode,
+            activeApproverCount: governance.activeApproverCount,
+          };
+          return null;
+        }
       }
 
       const now = new Date();
@@ -656,6 +781,33 @@ export class RemoteConfigService {
         reviewedAt: updatedApproval.reviewedAt?.toISOString() ?? null,
       };
     });
+
+    if (blockedSelfApprovalMeta) {
+      const meta = blockedSelfApprovalMeta as {
+        approvalId: string;
+        entityType: string;
+        mode: string;
+        activeApproverCount: number;
+      };
+      await recordAuditEvent(this.prisma, {
+        actorUserId: actor.userId,
+        actorEmail: actor.email,
+        action: 'APPROVAL_SELF_APPROVAL_BLOCKED',
+        resourceType: 'ApprovalRequest',
+        resourceId: meta.approvalId,
+        ipAddress: actor.ipAddress,
+        userAgent: actor.userAgent,
+        status: 'DENIED',
+        metadata: meta,
+      });
+      throw new RemoteConfigError(
+        'SELF_APPROVAL_BLOCKED',
+        403,
+        `Dual-operator approval policy (${meta.mode}) prohibits approving your own request when ${meta.activeApproverCount} approver(s) are active or enforcement is locked ON. Ask a second authorized administrator to approve.`,
+      );
+    }
+
+    return txResult!;
   }
 
   async publishVersion(
@@ -677,6 +829,28 @@ export class RemoteConfigService {
 
       if (version.status === 'PUBLISHED') {
         throw new RemoteConfigError('CONFLICT', 409, 'This configuration version is already published.');
+      }
+
+      // Enforce hard-locked gameplay banner OFF rule prior to signing/publishing
+      const payloadObj =
+        version.payloadJson && typeof version.payloadJson === 'object' && !Array.isArray(version.payloadJson)
+          ? (version.payloadJson as Record<string, unknown>)
+          : null;
+      const placementsObj =
+        payloadObj?.placements &&
+        typeof payloadObj.placements === 'object' &&
+        !Array.isArray(payloadObj.placements)
+          ? (payloadObj.placements as Record<string, Record<string, unknown>>)
+          : {};
+      for (const [key, cfg] of Object.entries(placementsObj)) {
+        const fmt = typeof cfg?.format === 'string' ? cfg.format : '';
+        if (isGameplayBannerPlacement(key, fmt) && cfg?.enabled === true) {
+          throw new RemoteConfigError(
+            'GAMEPLAY_BANNER_LOCK_VIOLATION',
+            409,
+            `Gameplay banner placement '${key}' violates hard-locked gameplay banner OFF policy.`,
+          );
+        }
       }
 
       if (version.status !== 'APPROVED') {
@@ -989,6 +1163,144 @@ export class RemoteConfigService {
       status: ack.status,
       configVersion: ack.configVersion.toString(),
       acknowledgedAt: ack.acknowledgedAt.toISOString(),
+    };
+  }
+
+  async getPublishValidationPreview(gameId: string) {
+    const [game, latestCandidate, latestPublished, latestAppliedAck, globalPolicy] = await Promise.all([
+      this.prisma.game.findUnique({
+        where: { id: gameId },
+        include: {
+          adPolicy: true,
+          adMobApps: { select: { id: true, platform: true, googleAppId: true } },
+          adPlacements: {
+            orderBy: { placementKey: 'asc' },
+            include: {
+              mappings: {
+                where: { active: true },
+                include: {
+                  adMobAdUnit: {
+                    include: { adMobApp: { select: { platform: true } } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      }),
+      this.prisma.remoteConfigVersion.findFirst({
+        where: { gameId, status: { in: ['DRAFT', 'PENDING_APPROVAL', 'APPROVED'] } },
+        orderBy: { versionNumber: 'desc' },
+      }),
+      this.prisma.remoteConfigVersion.findFirst({
+        where: { gameId, status: 'PUBLISHED' },
+        orderBy: { versionNumber: 'desc' },
+      }),
+      this.prisma.deviceConfigAck.findFirst({
+        where: { gameId, status: 'APPLIED' },
+        orderBy: { configVersion: 'desc' },
+      }),
+      this.prisma.globalAdPolicy.findUnique({ where: { singletonKey: 'GLOBAL' } }),
+    ]);
+
+    if (!game) {
+      throw new RemoteConfigError('NOT_FOUND', 404, 'Game not found.');
+    }
+
+    const activeUnits = game.adPlacements.flatMap((p) =>
+      p.mappings.filter((m) => m.active).map((m) => m.adMobAdUnit.googleAdUnitId),
+    );
+    const hasMappedPlacement = game.adPlacements.some((p) => p.mappings.some((m) => m.active));
+    const allUnitsRealFormat =
+      activeUnits.length > 0 && activeUnits.every((id) => /^ca-app-pub-\d+\/\d+$/.test(id));
+    const killSwitchActive = Boolean(
+      globalPolicy?.killSwitchActive || game.adPolicy?.killSwitchActive,
+    );
+
+    const inspectVersion = latestCandidate ?? latestPublished;
+    const payloadObj =
+      inspectVersion?.payloadJson &&
+      typeof inspectVersion.payloadJson === 'object' &&
+      !Array.isArray(inspectVersion.payloadJson)
+        ? (inspectVersion.payloadJson as Record<string, unknown>)
+        : {};
+    const placementsObj =
+      payloadObj.placements &&
+      typeof payloadObj.placements === 'object' &&
+      !Array.isArray(payloadObj.placements)
+        ? (payloadObj.placements as Record<string, Record<string, unknown>>)
+        : {};
+
+    let gameplayBannerViolation = false;
+    for (const [key, cfg] of Object.entries(placementsObj)) {
+      const fmt = typeof cfg?.format === 'string' ? cfg.format : '';
+      if (isGameplayBannerPlacement(key, fmt) && cfg?.enabled === true) {
+        gameplayBannerViolation = true;
+      }
+    }
+
+    const signingInfo = this.getSigningKeyInfo();
+    const runtimeVerified = Boolean(
+      latestPublished &&
+        latestAppliedAck &&
+        latestAppliedAck.configVersion >= latestPublished.versionNumber,
+    );
+
+    const blockingReasons: string[] = [];
+    if (game.status === 'ARCHIVED') blockingReasons.push('Game is archived.');
+    if (!signingInfo.configured) blockingReasons.push('Server Ed25519 signing keys are not configured.');
+    if (gameplayBannerViolation) {
+      blockingReasons.push('Gameplay banner ad placement must remain locked OFF.');
+    }
+    if (!latestCandidate) {
+      blockingReasons.push('No pending draft configuration available to publish. Generate a draft first.');
+    }
+
+    return {
+      game: {
+        id: game.id,
+        gameKey: game.gameKey,
+        displayName: game.displayName,
+        status: game.status,
+      },
+      checks: {
+        gameRegistered: game.status !== 'ARCHIVED',
+        gameMappingOk: hasMappedPlacement && game.adMobApps.length > 0,
+        adUnitIdsValid: allUnitsRealFormat,
+        adMobPolicyOk: Boolean(game.adPolicy) && !killSwitchActive,
+        gameplayBannerLockedOff: !gameplayBannerViolation,
+        signingReady: signingInfo.configured,
+      },
+      canPublish: blockingReasons.length === 0,
+      blockingReasons,
+      runtimeVerification: runtimeVerified ? ('VERIFIED' as const) : ('NOT_VERIFIED' as const),
+      lastAppliedAck: latestAppliedAck
+        ? {
+            version: latestAppliedAck.configVersion.toString(),
+            platform: latestAppliedAck.platform,
+            appVersion: latestAppliedAck.appVersion,
+            acknowledgedAt: latestAppliedAck.acknowledgedAt.toISOString(),
+          }
+        : null,
+      candidateVersion: latestCandidate
+        ? {
+            id: latestCandidate.id,
+            versionNumber: latestCandidate.versionNumber.toString(),
+            status: latestCandidate.status,
+            notes: latestCandidate.notes,
+            payloadJson: latestCandidate.payloadJson,
+            createdAt: latestCandidate.createdAt.toISOString(),
+          }
+        : null,
+      latestPublished: latestPublished
+        ? {
+            id: latestPublished.id,
+            versionNumber: latestPublished.versionNumber.toString(),
+            status: latestPublished.status,
+            publishedAt: latestPublished.publishedAt?.toISOString() ?? null,
+            payloadJson: latestPublished.payloadJson,
+          }
+        : null,
     };
   }
 }

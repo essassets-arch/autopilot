@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using ESS.PublisherSDK.Advertising;
 using ESS.PublisherSDK.Configuration;
 using ESS.PublisherSDK.Core;
+using ESS.PublisherSDK.Diagnostics;
 using ESS.PublisherSDK.Privacy;
 using ESS.PublisherSDK.Security;
 using NUnit.Framework;
@@ -125,6 +126,65 @@ namespace ESS.PublisherSDK.Tests
             }
 
             public void DestroyPlacement(string placementKey) { }
+        }
+
+        private sealed class MockUnityAdsAdapter : IUnityAdsAdapter
+        {
+            public bool IsInitialized { get; private set; }
+            public string LastGameId { get; private set; }
+            public bool LastTestMode { get; private set; }
+            public int InitCallCount { get; private set; }
+            public int LoadCallCount { get; private set; }
+            public int ShowCallCount { get; private set; }
+            public bool FailNextLoad { get; set; }
+            public bool SimulateSkippedNextShow { get; set; }
+
+            public void Initialize(string gameId, bool testMode, PrivacySnapshot privacy, Action<bool> onInitialized)
+            {
+                InitCallCount++;
+                LastGameId = gameId;
+                LastTestMode = testMode;
+                IsInitialized = true;
+                onInitialized?.Invoke(true);
+            }
+
+            public void LoadAd(string placementId, string format, Action onLoaded, Action<string> onFailedToLoad)
+            {
+                LoadCallCount++;
+                if (FailNextLoad)
+                {
+                    FailNextLoad = false;
+                    onFailedToLoad?.Invoke("Unity fill unavailable");
+                    return;
+                }
+                onLoaded?.Invoke();
+            }
+
+            public void ShowAd(
+                string placementId,
+                string format,
+                Action onStart,
+                Action onClick,
+                Action onComplete,
+                Action onSkipped,
+                Action<string> onFailedToShow)
+            {
+                ShowCallCount++;
+                onStart?.Invoke();
+                // Duplicate start callback must be ignored
+                onStart?.Invoke();
+                if (SimulateSkippedNextShow)
+                {
+                    SimulateSkippedNextShow = false;
+                    onSkipped?.Invoke();
+                    return;
+                }
+                onComplete?.Invoke();
+                // Duplicate completion callback must be ignored
+                onComplete?.Invoke();
+            }
+
+            public void DestroyPlacement(string placementId) { }
         }
 
         [Test]
@@ -281,6 +341,259 @@ namespace ESS.PublisherSDK.Tests
             Assert.That(offlineInit.LoadedFromCache, Is.True);
             Assert.That(offlineInit.ActiveConfigVersion, Is.EqualTo(5));
             Assert.That(offlineInit.AckStatus, Is.EqualTo(AckStatus.OFFLINE_CACHE));
+        }
+
+        [Test]
+        public async Task LiveOpsTelemetryBanCheckAndChatReportEndpointsWorkSafely()
+        {
+            var transport = new MockHttpTransport();
+            var options = new EssSdkOptions
+            {
+                BaseApiUrl = "https://api.ess.example.com",
+                GameKey = "ludo-vibe",
+                SdkClientKey = "ess_sdk_dummy_test_key",
+                EmbeddedPublicKeyRawBase64 = TestPubRawBase64,
+                Platform = "ANDROID",
+                AppVersion = "2.1.0",
+                UseTestAdsOnly = true
+            };
+            var sdk = new EssPublisherSdk(options, transport, new MockAdMobAdapter(), new InMemoryCacheStore());
+            await sdk.InitializeInternalAsync(new DateTime(2026, 12, 15, 10, 0, 0, DateTimeKind.Utc), "player-1");
+            Assert.That(sdk.Config.ActiveEnvelope.Payload.LiveOps.CoinMultiplier, Is.EqualTo(1.0));
+            Assert.That(sdk.Config.ActiveEnvelope.Payload.LiveOps.BotWaitSeconds, Is.EqualTo(15));
+
+            bool podOk = await sdk.Diagnostics.SendServerPodHeartbeatAsync("pod-in-1", "ap-south-1", "HEALTHY", 48, 12, "2.1.0");
+            bool telOk = await sdk.Diagnostics.SendTelemetryAsync(10, 42, 19, 48, new Dictionary<string, int> { { "GOOGLE", 8 } });
+            bool chatOk = await sdk.Diagnostics.ReportChatAbuseAsync("p1", "p2", "Player2", "tbl-1", "spam text", "Harassment");
+            transport.NextPostResponse = new EssHttpResponse
+            {
+                StatusCode = 200,
+                Body = "{\"banned\":true,\"chatMuted\":false,\"chatShadowMuted\":true,\"bans\":[{\"reason\":\"Speed exploit\"}]}"
+            };
+            BanCheckResult banRes = await sdk.Diagnostics.CheckBanAsync("p2", "dev-999");
+
+            Assert.That(podOk, Is.True);
+            Assert.That(telOk, Is.True);
+            Assert.That(chatOk, Is.True);
+            Assert.That(banRes.Banned, Is.True);
+            Assert.That(banRes.ChatShadowMuted, Is.True);
+            Assert.That(banRes.BanReason, Is.EqualTo("Speed exploit"));
+        }
+
+        [Test]
+        public async Task EnforcesPlatformAdUnitSelectionGameplayBannerLockAndAdEventTelemetry()
+        {
+            var androidAdapter = new MockAdMobAdapter();
+            var iosAdapter = new MockAdMobAdapter();
+            var privacy = new ConsentAndPrivacyController();
+            privacy.SetConsentStatus(ConsentState.Obtained);
+
+            var payload = new RemoteConfigPayload
+            {
+                SchemaVersion = 1,
+                GameKey = "flipora",
+                GameId = "22222222-2222-4222-8222-222222222222",
+                AdsEnabled = true,
+                KillSwitchActive = false,
+                Policy = new AdPolicyConfig
+                {
+                    EnabledFormats = new List<string> { "BANNER", "REWARDED" },
+                    GameplayBannerLocked = true,
+                    SessionCap = 5,
+                    CooldownSeconds = 0,
+                    RequireConsent = true
+                },
+                Placements = new Dictionary<string, PlacementConfig>
+                {
+                    {
+                        "banner_bottom",
+                        new PlacementConfig
+                        {
+                            PlacementKey = "banner_bottom",
+                            Format = "BANNER",
+                            Enabled = true,
+                            AdUnitId = "ca-app-pub-9661048212416719/1111111111",
+                            AndroidAdUnitId = "ca-app-pub-9661048212416719/2222222222",
+                            IosAdUnitId = "ca-app-pub-9661048212416719/3333333333",
+                            MaxPerSession = 2,
+                            DailyCap = 2
+                        }
+                    },
+                    {
+                        "gameplay_banner",
+                        new PlacementConfig
+                        {
+                            PlacementKey = "gameplay_banner",
+                            Format = "BANNER",
+                            Enabled = true,
+                            AdUnitId = "ca-app-pub-9661048212416719/4444444444",
+                            AndroidAdUnitId = "ca-app-pub-9661048212416719/4444444444",
+                            MaxPerSession = 2,
+                            DailyCap = 2
+                        }
+                    }
+                }
+            };
+
+            var androidAds = new AdLifecycleController(androidAdapter, privacy, useTestAdsOnly: false, isIosPlatform: false);
+            var iosAds = new AdLifecycleController(iosAdapter, privacy, useTestAdsOnly: false, isIosPlatform: true);
+            androidAds.ApplyPayload(payload);
+            iosAds.ApplyPayload(payload);
+
+            // 1. Platform selection chooses separate Android vs iOS unit IDs
+            Assert.That(
+                androidAds.ResolveUnitIdForCurrentPlatform(payload.Placements["banner_bottom"]),
+                Is.EqualTo("ca-app-pub-9661048212416719/2222222222"));
+            Assert.That(
+                iosAds.ResolveUnitIdForCurrentPlatform(payload.Placements["banner_bottom"]),
+                Is.EqualTo("ca-app-pub-9661048212416719/3333333333"));
+
+            // 2. Hard-locked gameplay banner OFF blocks gameplay_banner and active gameplay banners
+            var now = new DateTime(2026, 12, 15, 11, 0, 0, DateTimeKind.Utc);
+            Assert.That(androidAds.TryLoad("gameplay_banner", now, out string gpReason), Is.False);
+            Assert.That(gpReason, Does.Contain("hard-locked OFF"));
+
+            androidAds.SetGameplayActive(true);
+            Assert.That(androidAds.TryLoad("banner_bottom", now, out string activeReason), Is.False);
+            Assert.That(activeReason, Does.Contain("hard-locked OFF"));
+            androidAds.SetGameplayActive(false);
+
+            // 3. ReportAdEventAsync sends telemetry cleanly
+            var transport = new MockHttpTransport();
+            var diag = new ESS.PublisherSDK.Diagnostics.DiagnosticsClient("https://api.ess.example.com", "flipora", "key", transport);
+            bool reported = await diag.ReportAdEventAsync("banner_bottom", "BANNER", "IMPRESSION", "ca-app-pub-9661048212416719/2222222222");
+            Assert.That(reported, Is.True);
+            Assert.That(transport.PostedRequests.Count, Is.EqualTo(1));
+        }
+
+        [Test]
+        public async Task SyncPlayerProfileAndLiveTablesSerializePayloadsAndParseWallets()
+        {
+            var transport = new MockHttpTransport
+            {
+                NextPostResponse = new EssHttpResponse
+                {
+                    StatusCode = 200,
+                    Body = "{\"ok\":true,\"playerId\":\"p-uuid-1\",\"externalPlayerId\":\"uid-42\",\"isShadowMuted\":true,\"wallet\":{\"coinsBalance\":\"1250\",\"gemsBalance\":\"30\",\"goldenKeysBalance\":\"3\"}}"
+                }
+            };
+            var diag = new DiagnosticsClient("https://api.ess.example.com", "flipora", "sdk_key", transport);
+
+            PlayerSyncResult playerRes = await diag.SyncPlayerProfileAsync(new PlayerSyncRequest
+            {
+                ExternalPlayerId = "uid-42",
+                DisplayName = "Aarav",
+                LoginProvider = "google",
+                CountryCode = "in",
+                Level = 12,
+                Trophies = 450,
+                AppVersion = "1.4.0",
+                DeviceId = "dev-abc",
+            });
+
+            Assert.That(playerRes.Ok, Is.True);
+            Assert.That(playerRes.PlayerId, Is.EqualTo("p-uuid-1"));
+            Assert.That(playerRes.IsShadowMuted, Is.True);
+            Assert.That(playerRes.CoinsBalance, Is.EqualTo(1250));
+            Assert.That(playerRes.GemsBalance, Is.EqualTo(30));
+            Assert.That(playerRes.GoldenKeysBalance, Is.EqualTo(3));
+            Assert.That(transport.PostedRequests[0].url, Does.EndWith("/api/v1/sdk/games/flipora/players/sync"));
+            Assert.That(transport.PostedRequests[0].body, Does.Contain("\"loginProvider\":\"GOOGLE\""));
+
+            bool tablesOk = await diag.SyncLiveTablesAsync("pod-mumbai-1", new List<LiveTableSyncItem>
+            {
+                new LiveTableSyncItem
+                {
+                    TableKey = "tbl-vip-9",
+                    ModeKey = "classic",
+                    Status = "ACTIVE",
+                    PlayerCount = 3,
+                    MaxPlayers = 4
+                }
+            });
+            Assert.That(tablesOk, Is.True);
+            Assert.That(transport.PostedRequests[1].url, Does.EndWith("/api/v1/sdk/games/flipora/tables/sync"));
+            Assert.That(transport.PostedRequests[1].body, Does.Contain("\"podKey\":\"pod-mumbai-1\""));
+            Assert.That(transport.PostedRequests[1].body, Does.Contain("\"tableKey\":\"tbl-vip-9\""));
+        }
+
+        [Test]
+        public void UnityAdsLifecycleController_EnforcesPrivacyGameplayBannerLockCooldownAndCompletion()
+        {
+            var unityAdapter = new MockUnityAdsAdapter();
+            var privacy = new ConsentAndPrivacyController();
+            privacy.SetConsentStatus(ConsentState.Obtained);
+
+            var payload = new RemoteConfigPayload
+            {
+                SchemaVersion = 1,
+                GameKey = "flipora",
+                GameId = "22222222-2222-4222-8222-222222222222",
+                AdsEnabled = true,
+                KillSwitchActive = false,
+                Policy = new AdPolicyConfig
+                {
+                    EnabledFormats = new List<string> { "BANNER", "INTERSTITIAL", "REWARDED" },
+                    GameplayBannerLocked = true,
+                    InterstitialIntervalRounds = 2,
+                    CooldownSeconds = 60,
+                    SessionCap = 5,
+                    BlockedCountries = new List<string> { "KP" },
+                    RequireConsent = true
+                },
+                UnityAds = new UnityAdsSection
+                {
+                    GameId = "5890123",
+                    AndroidGameId = "5890123",
+                    IosGameId = "5890124",
+                    TestMode = true,
+                    Placements = new Dictionary<string, UnityPlacementConfig>
+                    {
+                        { "BP_Banner_Android", new UnityPlacementConfig { PlacementKey = "BP_Banner_Android", Format = "BANNER", Enabled = true, MaxPerSession = 2 } },
+                        { "BP_Interstitial_Android", new UnityPlacementConfig { PlacementKey = "BP_Interstitial_Android", Format = "INTERSTITIAL", Enabled = true, MaxPerSession = 3 } },
+                        { "BP_Rewarded_Android", new UnityPlacementConfig { PlacementKey = "BP_Rewarded_Android", Format = "REWARDED", Enabled = true, MaxPerSession = 3 } },
+                    }
+                }
+            };
+
+            var unityController = new UnityAdsLifecycleController(unityAdapter, privacy, isIosPlatform: false);
+            unityController.ApplyPayload(payload);
+            Assert.That(unityAdapter.IsInitialized, Is.True);
+            Assert.That(unityAdapter.LastGameId, Is.EqualTo("5890123"));
+            Assert.That(unityAdapter.LastTestMode, Is.True);
+
+            var now = new DateTime(2026, 12, 16, 9, 0, 0, DateTimeKind.Utc);
+
+            // Active gameplay blocks banner & interstitial
+            unityController.SetGameplayActive(true);
+            Assert.That(unityController.TryLoad("BP_Banner_Android", now, out string bannerLockReason), Is.False);
+            Assert.That(bannerLockReason, Does.Contain("hard-locked OFF"));
+
+            unityController.SetGameplayActive(false);
+            Assert.That(unityController.TryLoad("BP_Interstitial_Android", now, out _), Is.True);
+            Assert.That(unityController.TryShow("BP_Interstitial_Android", now, out string roundReason), Is.False);
+            Assert.That(roundReason, Does.Contain("round interval"));
+
+            unityController.RecordRoundCompleted();
+            unityController.RecordRoundCompleted();
+            Assert.That(unityController.TryShow("BP_Interstitial_Android", now, out _), Is.True);
+            Assert.That(unityController.GetState("BP_Interstitial_Android").SessionImpressions, Is.EqualTo(1));
+
+            // Exponential backoff + duplicate reward completion suppression
+            int completedEvents = 0;
+            int impressionEvents = 0;
+            unityController.OnAdCompleted += _ => completedEvents++;
+            unityController.OnAdImpression += _ => impressionEvents++;
+
+            unityAdapter.FailNextLoad = true;
+            Assert.That(unityController.TryLoad("BP_Rewarded_Android", now, out _), Is.True);
+            Assert.That(unityController.TryLoad("BP_Rewarded_Android", now.AddSeconds(1), out string backoffMsg), Is.False);
+            Assert.That(backoffMsg, Does.Contain("backoff"));
+
+            Assert.That(unityController.TryLoad("BP_Rewarded_Android", now.AddSeconds(5), out _), Is.True);
+            Assert.That(unityController.TryShow("BP_Rewarded_Android", now.AddSeconds(5), out _), Is.True);
+            Assert.That(completedEvents, Is.EqualTo(1));
+            Assert.That(impressionEvents, Is.EqualTo(1));
         }
 
         private static byte[] HexToBytes(string hex)

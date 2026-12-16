@@ -1,8 +1,19 @@
 'use client';
 
+import { formatInteger } from '@/lib/formatters';
+import {
+  PortfolioComparisonBar,
+  type PortfolioQuickFilter,
+} from '@/components/games/PortfolioComparisonBar';
+import { GameReadinessDrawer } from '@/components/games/GameReadinessDrawer';
+import type {
+  EnrichedGameSummaryDto,
+  PaginatedGamesPerformanceResponseDto,
+} from '@/lib/publisher-types';
+
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import Link from 'next/link';
-import { Check, Copy, Gamepad2, Plus, X } from 'lucide-react';
+import { Check, Copy, Gamepad2, Plus, RefreshCw, X } from 'lucide-react';
 import {
   GAME_ENVIRONMENTS,
   GAME_PLATFORMS,
@@ -26,6 +37,7 @@ export default function AllGamesPage() {
   const { hasPermission } = useAuth();
   const canRead = hasPermission(PERMISSIONS.PUBLISHER_GAMES_READ);
   const canCreate = hasPermission(PERMISSIONS.CORE_GAMES_MANAGE);
+  const canManage = hasPermission(PERMISSIONS.PUBLISHER_GAMES_MANAGE);
 
   const [data, setData] = useState<PaginatedResponse<GameSummaryDto> | null>(null);
   const [loading, setLoading] = useState(true);
@@ -54,6 +66,9 @@ export default function AllGamesPage() {
   const [newEnvironment, setNewEnvironment] =
     useState<(typeof GAME_ENVIRONMENTS)[number]>('PRODUCTION');
   const [newUnityVersion, setNewUnityVersion] = useState('6000.3.29f1');
+  const [newIconUrl, setNewIconUrl] = useState('');
+  const [syncingIcons, setSyncingIcons] = useState(false);
+  const [iconNotice, setIconNotice] = useState<string | null>(null);
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -118,6 +133,7 @@ export default function AllGamesPage() {
           platform: newPlatform,
           environment: newEnvironment,
           unityVersion: newUnityVersion.trim(),
+          ...(newIconUrl.trim() ? { iconUrl: newIconUrl.trim() } : {}),
         }),
       });
       setDrawerOpen(false);
@@ -125,6 +141,7 @@ export default function AllGamesPage() {
       setNewDisplayName('');
       setNewPackageName('');
       setNewBundleId('');
+      setNewIconUrl('');
       setIssuedSdkModal({
         gameName: result.game.displayName,
         gameKey: result.game.gameKey,
@@ -149,9 +166,51 @@ export default function AllGamesPage() {
     setCopiedKey(true);
   }
 
+  async function handleSyncStoreIcons() {
+    if (syncingIcons) return;
+    setSyncingIcons(true);
+    setIconNotice(null);
+    setError(null);
+    try {
+      const res = await apiRequest<{ checked: number; updated: number }>(
+        '/api/v1/publisher/games/sync-icons',
+        { method: 'POST', body: JSON.stringify({}) },
+      );
+      setIconNotice(
+        `Checked ${res.checked} game(s) against Google Play Store and updated ${res.updated} game icon(s).`,
+      );
+      await loadGames();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to sync store icons');
+    } finally {
+      setSyncingIcons(false);
+    }
+  }
+
+  const [quickFilter, setQuickFilter] = useState<PortfolioQuickFilter>('ALL');
+  const [fixDrawerGame, setFixDrawerGame] = useState<EnrichedGameSummaryDto | null>(null);
+
   if (!canRead) {
     return <PermissionDeniedBlock permission={PERMISSIONS.PUBLISHER_GAMES_READ} />;
   }
+
+  const perfData = data as PaginatedGamesPerformanceResponseDto | null;
+  const visibleGames: EnrichedGameSummaryDto[] = (perfData?.items ?? []).filter((game) => {
+    const tags = game.monetizationSnapshot?.comparisonTags ?? [];
+    switch (quickFilter) {
+      case 'HIGH_IMP_LOW_REV':
+        return tags.includes('HIGH_IMPRESSIONS_LOW_REVENUE');
+      case 'DECLINING':
+        return tags.includes('DECLINING_REVENUE');
+      case 'DISCONNECTED':
+        return tags.includes('DISCONNECTED_ANALYTICS');
+      case 'UNPUBLISHED_CONFIG':
+        return tags.includes('UNPUBLISHED_CONFIG');
+      case 'ALL':
+      default:
+        return true;
+    }
+  });
 
   return (
     <div className="flex flex-col gap-4">
@@ -166,20 +225,39 @@ export default function AllGamesPage() {
           </p>
         </div>
 
-        {canCreate && (
-          <button
-            type="button"
-            onClick={() => {
-              setFormError(null);
-              setDrawerOpen(true);
-            }}
-            className="ess-btn ess-btn-pri"
-          >
-            <Plus className="h-4 w-4" />
-            Register ESS game
-          </button>
-        )}
+        <div className="flex flex-wrap gap-2">
+          {canManage && (
+            <button
+              type="button"
+              disabled={syncingIcons}
+              onClick={() => void handleSyncStoreIcons()}
+              className="ess-btn"
+            >
+              <RefreshCw className={`h-4 w-4 ${syncingIcons ? 'animate-spin' : ''}`} />
+              {syncingIcons ? 'Syncing Icons...' : 'Sync Store Icons'}
+            </button>
+          )}
+          {canCreate && (
+            <button
+              type="button"
+              onClick={() => {
+                setFormError(null);
+                setDrawerOpen(true);
+              }}
+              className="ess-btn ess-btn-pri"
+            >
+              <Plus className="h-4 w-4" />
+              Register ESS game
+            </button>
+          )}
+        </div>
       </div>
+
+      {iconNotice && (
+        <div className="rounded-2xl bg-[var(--mint-s)] px-4 py-3 text-sm font-medium text-[var(--mint)]">
+          {iconNotice}
+        </div>
+      )}
 
       {/* Pill Filter Toolbar */}
       <div className="flex flex-wrap gap-2.5">
@@ -236,18 +314,38 @@ export default function AllGamesPage() {
         </select>
       </div>
 
+      {perfData?.portfolioComparison && (
+        <PortfolioComparisonBar
+          comparison={perfData.portfolioComparison}
+          activeQuickFilter={quickFilter}
+          onSelectQuickFilter={setQuickFilter}
+        />
+      )}
+
       {loading ? (
         <LoadingRows rows={6} />
       ) : error ? (
         <ErrorBlock message={error} onRetry={() => void loadGames()} />
-      ) : !data || data.items.length === 0 ? (
+      ) : !data || !perfData || visibleGames.length === 0 ? (
         <div className="ess-card p-6">
           <EmptyState
             icon={<Gamepad2 className="h-6 w-6" />}
-            title="No games found"
-            description="No games match your current filters, or none have been registered yet."
+            title={quickFilter !== 'ALL' ? 'No games match this diagnostic filter' : 'No games found'}
+            description={
+              quickFilter !== 'ALL'
+                ? 'Switch back to All Games to view your full portfolio or choose another diagnostic filter.'
+                : 'No games match your current filters, or none have been registered yet.'
+            }
             action={
-              canCreate ? (
+              quickFilter !== 'ALL' ? (
+                <button
+                  type="button"
+                  onClick={() => setQuickFilter('ALL')}
+                  className="ess-btn ess-btn-pri"
+                >
+                  Show all games
+                </button>
+              ) : canCreate ? (
                 <button
                   type="button"
                   onClick={() => setDrawerOpen(true)}
@@ -263,80 +361,206 @@ export default function AllGamesPage() {
       ) : (
         <div className="ess-card overflow-hidden">
           <div className="ess-scroll">
-            <table className="ess-table">
+            <table className="ess-table ess-table-compact">
               <thead>
                 <tr>
                   <th>Game / package</th>
-                  <th>Platform / env</th>
-                  <th>Core status</th>
-                  <th>Integration health</th>
-                  <th>Config ack</th>
-                  <th>Last heartbeat</th>
-                  <th></th>
+                  <th>Connections</th>
+                  <th>30d Revenue / eCPM</th>
+                  <th>Impr · Starts · Users · DL</th>
+                  <th>Readiness</th>
+                  <th className="text-right"><span className="sr-only">Actions</span></th>
                 </tr>
               </thead>
               <tbody>
-                {data.items.map((game) => (
-                  <tr key={game.id}>
-                    <td>
-                      <Link
-                        href={`/super-admin/publisher/games/${game.id}`}
-                        className="flex items-center gap-3"
-                      >
-                        <GameTile gameKey={game.gameKey} displayName={game.displayName} />
-                        <div>
-                          <b className="block text-[var(--ink)] hover:text-[var(--blue)]">
-                            {game.displayName}
-                          </b>
-                          <span className="mono block text-[var(--muted)]">
-                            {game.packageName ?? game.bundleId ?? game.gameKey}
+                {visibleGames.map((game) => {
+                  const snap = game.monetizationSnapshot;
+                  const checklist = snap?.readinessChecklist;
+                  const perf = snap?.performance;
+                  const tags = snap?.comparisonTags ?? [];
+
+                  return (
+                    <tr key={game.id}>
+                      <td>
+                        <Link
+                          href={`/super-admin/publisher/games/${game.id}`}
+                          className="flex items-center gap-2.5"
+                        >
+                          <GameTile
+                            gameKey={game.gameKey}
+                            displayName={game.displayName}
+                            iconUrl={game.iconUrl}
+                          />
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1">
+                              <b className="truncate text-[var(--ink)] hover:text-[var(--blue)]">
+                                {game.displayName}
+                              </b>
+                              {tags.includes('HIGHEST_EARNING') && (
+                                <span className="ess-pill ess-pill-blue text-[10px]">Top Earner</span>
+                              )}
+                              {tags.includes('HIGHEST_ECPM') && (
+                                <span className="rounded-full bg-[var(--mint-s)] px-2 py-0.5 text-[10px] font-bold text-[var(--mint)]">
+                                  Top eCPM
+                                </span>
+                              )}
+                              {tags.includes('HIGH_IMPRESSIONS_LOW_REVENUE') && (
+                                <span className="rounded-full bg-[var(--sun-s)] px-2 py-0.5 text-[10px] font-bold text-[#7b4900]">
+                                  Low eCPM
+                                </span>
+                              )}
+                            </div>
+                            <span className="mono block max-w-[190px] truncate text-[11px] text-[var(--muted)] sm:max-w-[230px]">
+                              {game.packageName ?? game.bundleId ?? game.gameKey}
+                            </span>
+                          </div>
+                        </Link>
+                      </td>
+                      <td className="text-xs">
+                        {snap ? (
+                          <div className="grid w-max grid-cols-2 gap-1">
+                            <span
+                              className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                                snap.links.playLinked
+                                  ? 'bg-[var(--mint-s)] text-[var(--mint)]'
+                                  : 'bg-[var(--soft)] text-[var(--muted)]'
+                              }`}
+                            >
+                              Play {snap.links.playLinked ? '✓' : '—'}
+                            </span>
+                            <span
+                              className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                                snap.links.adMobAppsCount > 0
+                                  ? 'bg-[var(--mint-s)] text-[var(--mint)]'
+                                  : 'bg-[var(--soft)] text-[var(--muted)]'
+                              }`}
+                              title={`AdMob write status: ${checklist?.adMobWriteStatus ?? 'UNKNOWN'}`}
+                            >
+                              AdMob {snap.links.adMobAppsCount > 0 ? `(${snap.links.adMobUnitsCount})` : '—'}
+                            </span>
+                            <span
+                              className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                                snap.links.unityAdsLinked
+                                  ? 'bg-[var(--mint-s)] text-[var(--mint)]'
+                                  : 'bg-[var(--sun-s)] text-[#7b4900]'
+                              }`}
+                            >
+                              Unity {snap.links.unityAdsLinked ? '✓' : '—'}
+                            </span>
+                            <span
+                              className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                                snap.links.ga4PropertyId
+                                  ? 'bg-[var(--mint-s)] text-[var(--mint)]'
+                                  : 'bg-[var(--soft)] text-[var(--muted)]'
+                              }`}
+                            >
+                              GA4 {snap.links.ga4PropertyId ? '✓' : '—'}
+                            </span>
+                          </div>
+                        ) : (
+                          <StatusBadge status={game.status} />
+                        )}
+                      </td>
+                      <td className="text-xs">
+                        <b className="block text-sm text-[var(--ink)]">
+                          {perf?.combined30dUsd
+                            ? `USD ${perf.combined30dUsd}`
+                            : perf?.period30dAdMobRevenueLabel ?? 'Unavailable'}
+                        </b>
+                        <span className="block text-[11px] text-[var(--muted)]">
+                          AdMob: {perf?.period30dAdMobRevenueLabel ?? '0 rows'} · Unity:{' '}
+                          {perf?.period30dUnityRevenueUsd ? `USD ${perf.period30dUnityRevenueUsd}` : '0 rows'}
+                        </span>
+                        <span className="block text-[11px] text-[var(--muted)]">
+                          eCPM: {perf?.period30dAdMobEcpm ?? 'N/A'}
+                          {perf?.previous30dUsdDeltaPct
+                            ? ` (${Number(perf.previous30dUsdDeltaPct) >= 0 ? '+' : ''}${perf.previous30dUsdDeltaPct}%)`
+                            : ''}
+                        </span>
+                      </td>
+                      <td className="text-xs text-[var(--ink)]">
+                        <span className="block font-medium">
+                          {perf && BigInt(perf.period30dAdMobImpressions) > 0n
+                            ? `${formatInteger(Number(perf.period30dAdMobImpressions))} AdMob impr`
+                            : 'Impr: Unavailable'}
+                        </span>
+                        <span className="block text-[var(--muted)]">
+                          Unity starts:{' '}
+                          {perf && BigInt(perf.period30dUnityStarts) > 0n
+                            ? formatInteger(Number(perf.period30dUnityStarts))
+                            : 'Unavailable'}
+                        </span>
+                        <span className="block text-[var(--muted)]">
+                          GA4:{' '}
+                          {perf?.ga4ActiveUsers30d !== null && perf?.ga4ActiveUsers30d !== undefined
+                            ? `${formatInteger(perf.ga4ActiveUsers30d)} users`
+                            : 'Unavailable'}{' '}
+                          · DL:{' '}
+                          {perf?.downloads30d !== null && perf?.downloads30d !== undefined
+                            ? formatInteger(perf.downloads30d)
+                            : 'Unavailable'}
+                        </span>
+                      </td>
+                      <td>
+                        <div className="flex flex-col gap-1">
+                          <div className="flex items-center gap-1.5">
+                            <StatusBadge
+                              status={game.publisherProfile?.integrationHealth ?? 'NOT_CONFIGURED'}
+                            />
+                            {checklist && (
+                              <span className="mono text-[11px] font-bold text-[var(--blue)]">
+                                {checklist.completedCount}/{checklist.totalCount}
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[11px] text-[var(--muted)]">
+                            Cfg: {snap?.links.publishedConfigCount ? 'Published' : 'Draft only'} · HB:{' '}
+                            {formatRelativeDate(game.lastHeartbeatAt)}
                           </span>
                         </div>
-                      </Link>
-                    </td>
-                    <td className="text-sm">
-                      <span className="block text-[var(--ink)]">{game.platform}</span>
-                      <span className="block text-xs text-[var(--muted)]">{game.environment}</span>
-                    </td>
-                    <td>
-                      <StatusBadge status={game.status} />
-                    </td>
-                    <td>
-                      <StatusBadge
-                        status={game.publisherProfile?.integrationHealth ?? 'NOT_CONFIGURED'}
-                      />
-                    </td>
-                    <td>
-                      <StatusBadge
-                        status={game.lastConfigAckVersion ? 'APPLIED' : 'DRAFT'}
-                        label={
-                          game.lastConfigAckVersion
-                            ? `v${game.lastConfigAckVersion} acked`
-                            : 'No ack'
-                        }
-                      />
-                    </td>
-                    <td className="text-sm text-[var(--muted)]">
-                      {formatRelativeDate(game.lastHeartbeatAt)}
-                    </td>
-                    <td className="text-right">
-                      <Link
-                        href={`/super-admin/publisher/games/${game.id}`}
-                        className="ess-btn"
-                      >
-                        Open details
-                      </Link>
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td className="text-right">
+                        <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
+                          {snap && (
+                            <button
+                              type="button"
+                              onClick={() => setFixDrawerGame(game)}
+                              className={`ess-btn px-3 py-1.5 text-xs ${
+                                checklist && checklist.completedCount < checklist.totalCount
+                                  ? 'pri'
+                                  : ''
+                              }`}
+                            >
+                              {checklist && checklist.completedCount < checklist.totalCount
+                                ? 'Fix'
+                                : '7/7'}
+                            </button>
+                          )}
+                          <Link
+                            href={`/super-admin/publisher/games/${game.id}`}
+                            className="ess-btn px-3 py-1.5 text-xs"
+                          >
+                            Details
+                          </Link>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
 
+          <GameReadinessDrawer
+            game={fixDrawerGame}
+            onClose={() => setFixDrawerGame(null)}
+          />
+
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] px-6 py-3.5 text-sm text-[var(--muted)]">
             <span>
-              Page {data.pagination.page} of {data.pagination.totalPages} ({data.pagination.total}{' '}
-              total)
+              {quickFilter !== 'ALL'
+                ? `Showing ${visibleGames.length} filtered of ${data.pagination.total} games`
+                : `Page ${data.pagination.page} of ${data.pagination.totalPages} (${data.pagination.total} total)`}
             </span>
             <div className="flex gap-2">
               <button
@@ -507,6 +731,21 @@ export default function AllGamesPage() {
                   value={newUnityVersion}
                   onChange={(e) => setNewUnityVersion(e.target.value)}
                   placeholder="6000.3.29f1"
+                  className="ess-field-input mono"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="new-icon-url" className="mb-1.5 block text-sm font-bold">
+                  Game icon URL <span className="font-normal text-[var(--muted)]">(optional HTTPS)</span>
+                </label>
+                <input
+                  id="new-icon-url"
+                  name="iconUrl"
+                  type="url"
+                  value={newIconUrl}
+                  onChange={(e) => setNewIconUrl(e.target.value)}
+                  placeholder="https://play-lh.googleusercontent.com/..."
                   className="ess-field-input mono"
                 />
               </div>

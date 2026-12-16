@@ -106,3 +106,148 @@ export type AnalyticsGroupBy = (typeof ANALYTICS_GROUP_BY)[number];
 
 export const PLAY_RELEASE_TRACKS = ['internal', 'alpha', 'beta', 'production'] as const;
 export type PlayReleaseTrack = (typeof PLAY_RELEASE_TRACKS)[number];
+
+export const CURRENCY_TYPES = ['COINS', 'GEMS', 'GOLDEN_KEYS'] as const;
+export type CurrencyType = (typeof CURRENCY_TYPES)[number];
+
+export const LEDGER_TX_TYPES = [
+  'ADMIN_GRANT',
+  'ADMIN_DEDUCT',
+  'MATCH_REWARD',
+  'MATCH_ENTRY',
+  'AD_REWARD',
+  'IAP_PURCHASE',
+  'REFUND',
+  'DAILY_STREAK',
+  'CHEST_OPEN',
+  'REVERSAL',
+] as const;
+export type LedgerTxType = (typeof LEDGER_TX_TYPES)[number];
+
+export const BAN_SCOPES = ['PLAYER', 'DEVICE_HASH', 'IP_HASH'] as const;
+export type BanScope = (typeof BAN_SCOPES)[number];
+
+export const BAN_STATUSES = ['ACTIVE', 'EXPIRED', 'REVOKED'] as const;
+export type BanStatus = (typeof BAN_STATUSES)[number];
+
+export const CHAT_REPORT_STATUSES = ['PENDING', 'MUTED', 'SHADOW_MUTED', 'BANNED', 'DISMISSED'] as const;
+export type ChatReportStatus = (typeof CHAT_REPORT_STATUSES)[number];
+
+export const MODERATION_ACTIONS = ['NONE', 'WARN', 'MUTE', 'SHADOW_MUTE', 'BAN', 'DISMISS'] as const;
+export type ModerationAction = (typeof MODERATION_ACTIONS)[number];
+
+export const SERVER_POD_STATUSES = ['HEALTHY', 'DEGRADED', 'UNRESPONSIVE', 'DRAINING', 'OFFLINE'] as const;
+export type ServerPodStatus = (typeof SERVER_POD_STATUSES)[number];
+
+export const LIVE_TABLE_STATUSES = ['WAITING', 'ACTIVE', 'FINISHED', 'ABORTED'] as const;
+export type LiveTableStatus = (typeof LIVE_TABLE_STATUSES)[number];
+
+export const AAB_GATE_STATUSES = ['PASSED', 'FAILED', 'BLOCKED', 'WARNING'] as const;
+export type AabGateStatus = (typeof AAB_GATE_STATUSES)[number];
+
+export const SOCIAL_LOGIN_PROVIDERS = ['GOOGLE', 'APPLE', 'FACEBOOK', 'PHONE', 'GUEST', 'CUSTOM'] as const;
+export type SocialLoginProvider = (typeof SOCIAL_LOGIN_PROVIDERS)[number];
+
+export const UNITY_ADS_PLATFORMS = [
+  'Android',
+  'iOS',
+  'OSX',
+  'Windows',
+  'Linux',
+  'WebGL',
+  'Windows_Store',
+  'PS4',
+  'PS5',
+  'XboxOne',
+  'tvOS',
+  'Switch',
+  'VisionOS',
+] as const;
+export type UnityAdsPlatform = (typeof UNITY_ADS_PLATFORMS)[number];
+
+export const UNITY_ADS_STORES = [
+  'GooglePlay',
+  'AppleAppStore',
+  'SamsungGalaxy',
+  'AmazonAppStore',
+  'MacAppStore',
+  'UDP',
+  'MicrosoftStore',
+  'HuaweiAppGallery',
+  'APK',
+] as const;
+export type UnityAdsStore = (typeof UNITY_ADS_STORES)[number];
+
+export const UNITY_ADS_CREATABLE_FORMATS = [
+  'rewarded',
+  'interstitial',
+  'banner',
+  'rewarded_offers',
+] as const;
+export type UnityAdsCreatableFormat = (typeof UNITY_ADS_CREATABLE_FORMATS)[number];
+
+export const UNITY_ADS_FORMAT_ENUMS = [
+  'BANNER',
+  'INTERSTITIAL',
+  'REWARDED',
+  'NATIVE',
+  'REWARDED_OFFERS',
+] as const;
+export type UnityAdsFormatEnum = (typeof UNITY_ADS_FORMAT_ENUMS)[number];
+
+export const UNITY_ADS_TEST_MODES = ['forceAll', 'forceOff'] as const;
+export type UnityAdsTestMode = (typeof UNITY_ADS_TEST_MODES)[number];
+
+export const ALERT_METRIC_TYPES = [
+  'REVENUE_DROP_PCT',
+  'ZERO_IMPRESSIONS_HOURS',
+  'ADMOB_DISCONNECTED',
+  'UNITY_ADS_SYNC_ERROR',
+  'PLAY_SYNC_ERROR',
+  'SYNC_DELAYED_HOURS',
+  'GAME_HEARTBEAT_STALE_HOURS',
+  'CONFIG_ACK_REJECTION_COUNT',
+  'CRASH_RATE_PPM',
+  'ANR_RATE_PPM',
+] as const;
+export type AlertMetricType = (typeof ALERT_METRIC_TYPES)[number];
+
+export const ALERT_SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'INFO'] as const;
+export type AlertSeverity = (typeof ALERT_SEVERITIES)[number];
+
+export const NOTIFICATION_STATUSES = ['ACTIVE', 'ACKNOWLEDGED', 'RESOLVED'] as const;
+export type NotificationStatus = (typeof NOTIFICATION_STATUSES)[number];
+
+export const RECONCILIATION_STATUSES = [
+  'CLEAN',
+  'MEDIATION_OVERLAP_RISK',
+  'SINGLE_NETWORK_ONLY',
+  'MISSING_DATA',
+] as const;
+export type ReconciliationStatus = (typeof RECONCILIATION_STATUSES)[number];
+
+export const DUAL_OPERATOR_MODES = [
+  'AUTO_WHEN_MULTI_ADMIN',
+  'ALWAYS_ENFORCE',
+  'DISABLED',
+] as const;
+export type DualOperatorMode = (typeof DUAL_OPERATOR_MODES)[number];
+
+export const REPORT_SCHEDULE_CADENCES = ['DAILY', 'WEEKLY', 'MONTHLY'] as const;
+export type ReportScheduleCadence = (typeof REPORT_SCHEDULE_CADENCES)[number];
+
+export const SCHEDULED_REPORT_SCOPES = [
+  'games',
+  'daily',
+  'countries',
+  'formats',
+  'ad_units',
+  'ad_sources',
+] as const;
+export type ScheduledReportScope = (typeof SCHEDULED_REPORT_SCOPES)[number];
+
+export const SCHEDULED_REPORT_FORMATS = ['csv', 'json'] as const;
+export type ScheduledReportFormat = (typeof SCHEDULED_REPORT_FORMATS)[number];
+
+export const SCHEDULED_REPORT_RUN_STATUSES = ['SUCCEEDED', 'FAILED'] as const;
+export type ScheduledReportRunStatus = (typeof SCHEDULED_REPORT_RUN_STATUSES)[number];

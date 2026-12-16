@@ -181,3 +181,63 @@ export function resolveEffectiveAdPolicy(
     customRules: normalizeGameCustomRules(gamePolicy.customRules),
   };
 }
+
+export interface LiveOpsConfig {
+  maintenanceMode: boolean;
+  maintenanceMessage: string | null;
+  coinMultiplier: number;
+  botWaitSeconds: number;
+  minSupportedVersion: string | null;
+  forceUpdateUrl: string | null;
+  inGameAnnouncement: string | null;
+}
+
+export const DEFAULT_LIVE_OPS_CONFIG: LiveOpsConfig = {
+  maintenanceMode: false,
+  maintenanceMessage: null,
+  coinMultiplier: 1,
+  botWaitSeconds: 15,
+  minSupportedVersion: null,
+  forceUpdateUrl: null,
+  inGameAnnouncement: null,
+};
+
+export function normalizeLiveOpsConfig(raw: unknown): LiveOpsConfig {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...DEFAULT_LIVE_OPS_CONFIG };
+  }
+  const rec = raw as Record<string, unknown>;
+  const maintenanceMode = typeof rec.maintenanceMode === 'boolean' ? rec.maintenanceMode : false;
+  const maintenanceMessage =
+    typeof rec.maintenanceMessage === 'string' && rec.maintenanceMessage.trim().length > 0
+      ? rec.maintenanceMessage.trim().slice(0, 280)
+      : null;
+  const rawMult = Number(rec.coinMultiplier);
+  const coinMultiplier =
+    Number.isFinite(rawMult) && rawMult >= 0.1 && rawMult <= 10 ? Math.round(rawMult * 100) / 100 : 1;
+  const rawWait = Number(rec.botWaitSeconds);
+  const botWaitSeconds =
+    Number.isFinite(rawWait) && rawWait >= 0 && rawWait <= 300 ? Math.round(rawWait) : 15;
+  const minSupportedVersion =
+    typeof rec.minSupportedVersion === 'string' && rec.minSupportedVersion.trim().length > 0
+      ? rec.minSupportedVersion.trim().slice(0, 32)
+      : null;
+  const forceUpdateUrl =
+    typeof rec.forceUpdateUrl === 'string' && /^https?:\/\//i.test(rec.forceUpdateUrl.trim())
+      ? rec.forceUpdateUrl.trim().slice(0, 500)
+      : null;
+  const inGameAnnouncement =
+    typeof rec.inGameAnnouncement === 'string' && rec.inGameAnnouncement.trim().length > 0
+      ? rec.inGameAnnouncement.trim().slice(0, 400)
+      : null;
+
+  return {
+    maintenanceMode,
+    maintenanceMessage,
+    coinMultiplier,
+    botWaitSeconds,
+    minSupportedVersion,
+    forceUpdateUrl,
+    inGameAnnouncement,
+  };
+}

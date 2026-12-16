@@ -3,11 +3,62 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Gamepad2, LogOut, Menu, Moon, Settings, Sun, X } from 'lucide-react';
+import {
+  Activity,
+  BarChart3,
+  Blocks,
+  Gamepad2,
+  Layers,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  Moon,
+  Settings,
+  ShieldCheck,
+  SlidersHorizontal,
+  Store,
+  Sun,
+  Wallet,
+  X,
+} from 'lucide-react';
 import { PERMISSIONS } from '@ess/shared';
 import { useAuth } from '@/components/auth/AuthContext';
 import { ErrorBlock, LoadingCards } from '@/components/shell/StateBlocks';
-import { ADMIN_SETTINGS_ITEM, PUBLISHER_HUB_PAGES } from '@/lib/navigation';
+import { NotificationBell } from '@/components/shell/NotificationBell';
+import {
+  ADMIN_SETTINGS_ITEM,
+  PUBLISHER_HUB_PAGES,
+  PUBLISHER_NAV_ZONES,
+  type NavIconKey,
+} from '@/lib/navigation';
+
+function renderNavIcon(icon: NavIconKey) {
+  const cls = 'h-4 w-4 shrink-0 opacity-85';
+  switch (icon) {
+    case 'dashboard':
+      return <LayoutDashboard className={cls} />;
+    case 'games':
+      return <Gamepad2 className={cls} />;
+    case 'live_ops':
+      return <Activity className={cls} />;
+    case 'admob':
+      return <Layers className={cls} />;
+    case 'unity_ads':
+      return <Blocks className={cls} />;
+    case 'ad_controls':
+      return <SlidersHorizontal className={cls} />;
+    case 'analytics':
+      return <BarChart3 className={cls} />;
+    case 'players':
+      return <Wallet className={cls} />;
+    case 'safety':
+      return <ShieldCheck className={cls} />;
+    case 'google_play':
+      return <Store className={cls} />;
+    default:
+      return <Settings className={cls} />;
+  }
+}
 
 function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -84,65 +135,72 @@ export function PublisherShell({ children }: { children: ReactNode }) {
     return null;
   }
 
-  const visibleHubPages = PUBLISHER_HUB_PAGES.filter(
-    (item) => !item.permission || hasPermission(item.permission),
-  );
+  const visibleZones = PUBLISHER_NAV_ZONES.map((zone) => ({
+    ...zone,
+    items: zone.items.filter((item) => !item.permission || hasPermission(item.permission)),
+  })).filter((zone) => zone.items.length > 0);
+  void PUBLISHER_HUB_PAGES;
 
   const canSeeSettings =
     hasPermission(PERMISSIONS.PUBLISHER_ROLES_MANAGE) ||
     hasPermission(PERMISSIONS.PUBLISHER_AUDIT_READ) ||
     hasPermission(PERMISSIONS.PUBLISHER_READ);
 
-  const navContent = (
+  const renderNavContent = (isMobileDrawer: boolean) => (
     <>
       <div className="ess-brand">
         <Link
           href="/super-admin/publisher"
           onClick={() => setMobileMenuOpen(false)}
-          className="flex flex-1 items-center gap-3"
+          className="flex min-w-0 flex-1 items-center gap-3"
         >
           <div className="ess-logo">
             <Gamepad2 className="h-5 w-5" />
           </div>
-          <div>
-            <b className="block text-[18px] leading-tight text-[var(--ink)]">Publisher Hub</b>
-            <small className="block text-xs text-[var(--muted)]">ESS Super Admin</small>
+          <div className="min-w-0">
+            <b className="block truncate text-[18px] leading-tight text-[var(--ink)]">Publisher Hub</b>
+            <small className="block truncate text-xs text-[var(--muted)]">ESS Super Admin</small>
           </div>
         </Link>
-        <button
-          type="button"
-          onClick={() => setMobileMenuOpen(false)}
-          aria-label="Close navigation menu"
-          className="ess-menu-btn h-9 w-9 items-center justify-center rounded-full bg-[var(--soft)] text-[var(--ink)]"
-        >
-          <X className="h-4 w-4" />
-        </button>
+        {isMobileDrawer && (
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(false)}
+            aria-label="Close navigation menu"
+            className="relative z-10 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--soft)] text-[var(--ink)] hover:bg-[var(--blue-s)]"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        )}
       </div>
 
-      <nav className="flex flex-1 flex-col gap-1" aria-label="Primary">
-        <div className="ess-nav-group">Publisher Hub</div>
-        {visibleHubPages.map((item) => {
-          const active =
-            item.href === '/super-admin/publisher'
-              ? pathname === item.href
-              : pathname === item.href || pathname.startsWith(`${item.href}/`);
-          return (
-            <Link
-              key={item.href}
-              href={item.href}
-              onClick={() => setMobileMenuOpen(false)}
-              title={item.description}
-              className={`ess-nav-link ${active ? 'is-active' : ''}`}
-            >
-              <span className="ess-nav-num">{item.num}</span>
-              <span className="truncate text-[14px]">{item.label}</span>
-            </Link>
-          );
-        })}
+      <nav className="flex flex-1 flex-col gap-0.5" aria-label="Primary">
+        {visibleZones.map((zone) => (
+          <div key={zone.id} className="flex flex-col gap-0.5">
+            <div className="ess-nav-group">{zone.label}</div>
+            {zone.items.map((item) => {
+              const active =
+                item.href === '/super-admin/publisher'
+                  ? pathname === item.href
+                  : pathname === item.href || pathname.startsWith(`${item.href}/`);
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  onClick={() => setMobileMenuOpen(false)}
+                  className={`ess-nav-link ${active ? 'is-active' : ''}`}
+                >
+                  {renderNavIcon(item.icon)}
+                  <span className="truncate">{item.label}</span>
+                </Link>
+              );
+            })}
+          </div>
+        ))}
 
         {canSeeSettings && (
-          <>
-            <div className="ess-nav-group">ESS Administration</div>
+          <div className="flex flex-col gap-0.5">
+            <div className="ess-nav-group">System</div>
             <Link
               href={ADMIN_SETTINGS_ITEM.href}
               onClick={() => setMobileMenuOpen(false)}
@@ -153,20 +211,26 @@ export function PublisherShell({ children }: { children: ReactNode }) {
                   : ''
               }`}
             >
-              <Settings className="h-4 w-4 shrink-0 opacity-75" />
-              <span className="truncate text-[14px]">{ADMIN_SETTINGS_ITEM.label}</span>
+              <Settings className="h-4 w-4 shrink-0 opacity-85" />
+              <span className="truncate">{ADMIN_SETTINGS_ITEM.label}</span>
             </Link>
-          </>
+          </div>
         )}
       </nav>
 
-      <div className="ess-user-card">
-        <div className="ess-avatar">{getInitials(session.user.name)}</div>
-        <div className="min-w-0">
-          <b className="block truncate text-sm text-[var(--ink)]">{session.user.name}</b>
-          <span className="block truncate text-xs text-[var(--muted)]">{session.user.email}</span>
-          <span className="ess-pill ess-pill-blue mt-1 px-2.5 py-0 text-[11px]">
-            {session.roles[0] ?? 'ADMIN'}
+      <div className="ess-user-wrap">
+        <div className="ess-user-card">
+          <div className="ess-avatar">{getInitials(session.user.name)}</div>
+          <div className="min-w-0 flex-1">
+            <b className="block truncate text-[13px] leading-tight text-[var(--ink)]">
+              {session.user.name}
+            </b>
+            <span className="block truncate text-[11px] text-[var(--muted)]">
+              {session.user.email}
+            </span>
+          </div>
+          <span className="ess-pill ess-pill-blue shrink-0 px-2 py-0 text-[10px]">
+            {session.roles[0] === 'SUPER_ADMIN' ? 'ADMIN' : session.roles[0] ?? 'USER'}
           </span>
         </div>
       </div>
@@ -177,22 +241,19 @@ export function PublisherShell({ children }: { children: ReactNode }) {
     <div className="ess-shell">
       {/* Desktop Floating Sidebar */}
       <aside className="ess-sidebar ess-sidebar-desktop" aria-label="Primary Navigation">
-        {navContent}
+        {renderNavContent(false)}
       </aside>
 
       {/* Mobile Drawer */}
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-40 flex lg:hidden">
+        <div className="fixed inset-0 z-50 lg:hidden">
           <div
-            className="fixed inset-0 bg-[#0e1730]/50"
+            className="fixed inset-0 bg-[#0e1730]/50 backdrop-blur-[2px]"
             onClick={() => setMobileMenuOpen(false)}
             aria-hidden="true"
           />
-          <aside
-            className="ess-sidebar relative z-10 m-2.5 h-[calc(100dvh-20px)] w-[280px]"
-            aria-label="Mobile Navigation"
-          >
-            {navContent}
+          <aside className="ess-mobile-sidebar" aria-label="Mobile Navigation">
+            {renderNavContent(true)}
           </aside>
         </div>
       )}
@@ -211,6 +272,7 @@ export function PublisherShell({ children }: { children: ReactNode }) {
           <h2 className="m-0 flex-1 truncate text-[15px] font-bold text-[var(--ink)]">
             ESS Publisher Control Center
           </h2>
+          <NotificationBell />
           <button
             type="button"
             onClick={toggleTheme}

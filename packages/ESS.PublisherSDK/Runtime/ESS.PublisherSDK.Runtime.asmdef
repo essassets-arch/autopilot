@@ -14,6 +14,11 @@
       "name": "com.google.ads.mobile",
       "expression": "9.0.0",
       "define": "ESS_ADMOB_ENABLED"
+    },
+    {
+      "name": "com.unity.ads",
+      "expression": "4.0.0",
+      "define": "ESS_UNITY_ADS_ENABLED"
     }
   ],
   "noEngineReferences": false

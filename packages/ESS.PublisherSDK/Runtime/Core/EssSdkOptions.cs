@@ -21,6 +21,8 @@ namespace ESS.PublisherSDK.Core
         public string DeviceIdHash = string.Empty;
         public string CacheFilePath = string.Empty;
         public bool UseTestAdsOnly = false;
+        public string UnityGameId = string.Empty;
+        public bool UseUnityAdsTestMode = false;
 
         public void Validate()
         {

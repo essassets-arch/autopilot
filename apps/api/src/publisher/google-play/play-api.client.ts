@@ -125,6 +125,26 @@ export class GooglePlayApiClient {
     );
   }
 
+  async listListingImages(
+    accessToken: string,
+    packageName: string,
+    editId: string,
+    language: string,
+    imageType = 'icon',
+  ): Promise<{
+    images?: Array<{
+      id?: string;
+      url?: string;
+      sha1?: string;
+      sha256?: string;
+    }>;
+  }> {
+    return this.requestJson(
+      `${PUBLISHER_BASE}/${encodeURIComponent(packageName)}/edits/${encodeURIComponent(editId)}/listings/${encodeURIComponent(language)}/${encodeURIComponent(imageType)}`,
+      accessToken,
+    );
+  }
+
   async updateTrack(
     accessToken: string,
     packageName: string,

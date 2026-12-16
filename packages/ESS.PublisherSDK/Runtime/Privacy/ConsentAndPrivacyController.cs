@@ -94,7 +94,17 @@ namespace ESS.PublisherSDK.Privacy
             }
             if (!string.IsNullOrEmpty(placementKey))
             {
-                if (!payload.Placements.TryGetValue(placementKey, out PlacementConfig placement) || !placement.Enabled)
+                if (payload.Placements.TryGetValue(placementKey, out PlacementConfig adMobPlacement))
+                {
+                    if (!adMobPlacement.Enabled) return false;
+                }
+                else if (payload.UnityAds != null &&
+                         payload.UnityAds.Placements != null &&
+                         payload.UnityAds.Placements.TryGetValue(placementKey, out UnityPlacementConfig unityPlacement))
+                {
+                    if (!unityPlacement.Enabled) return false;
+                }
+                else
                 {
                     return false;
                 }

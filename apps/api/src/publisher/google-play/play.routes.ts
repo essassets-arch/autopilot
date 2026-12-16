@@ -4,13 +4,17 @@ import {
   CreatePlayReleaseDraftSchema,
   LinkPlayAppSchema,
   PERMISSIONS,
+  PlayPortfolioSyncSchema,
   PlayReviewsQuerySchema,
+  PreAabGateQuerySchema,
   ReplyPlayReviewSchema,
+  RunPreAabGateSchema,
   VerifyPlayPurchaseSchema,
 } from '@ess/shared';
 import { z } from 'zod';
 import type { buildAuthGuards } from '../../core/auth/auth.middleware.js';
 import { GoogleOAuthError } from '../google-auth/google-oauth.service.js';
+import { AabGateError, AabGatesService } from './aab-gates.service.js';
 import { PlayApiError } from './play-api.client.js';
 import { GooglePlayService, PlayServiceError } from './play.service.js';
 
@@ -19,7 +23,12 @@ const ReleaseEditIdParamSchema = z.object({ releaseEditId: z.string().uuid() });
 const ReviewIdParamSchema = z.object({ reviewId: z.string().uuid() });
 
 function handlePlayError(err: unknown, reply: FastifyReply) {
-  if (err instanceof PlayServiceError || err instanceof PlayApiError || err instanceof GoogleOAuthError) {
+  if (
+    err instanceof PlayServiceError ||
+    err instanceof PlayApiError ||
+    err instanceof GoogleOAuthError ||
+    err instanceof AabGateError
+  ) {
     return reply.code(err.statusCode).send({
       code: err.code,
       message: err.message,
@@ -32,10 +41,11 @@ export async function registerPlayRoutes(
   app: FastifyInstance,
   deps: {
     playService: GooglePlayService;
+    aabGatesService: AabGatesService;
     guards: ReturnType<typeof buildAuthGuards>;
   },
 ): Promise<void> {
-  const { playService, guards } = deps;
+  const { playService, aabGatesService, guards } = deps;
 
   app.get(
     '/api/v1/publisher/play/overview',
@@ -46,6 +56,34 @@ export async function registerPlayRoutes(
       ],
     },
     async () => playService.listOverview(),
+  );
+
+  app.post(
+    '/api/v1/publisher/play/portfolio/sync',
+    {
+      preHandler: [
+        guards.verifyCsrf,
+        guards.authenticateSession,
+        guards.requirePermission(PERMISSIONS.PUBLISHER_PLAY_READ),
+      ],
+    },
+    async (request, reply) => {
+      const parsed = PlayPortfolioSyncSchema.safeParse(request.body ?? {});
+      if (!parsed.success) {
+        return reply.code(400).send({
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid portfolio sync payload.',
+          details: parsed.error.flatten(),
+        });
+      }
+      const principal = request.principal!;
+      return playService.syncAllPlayApps(parsed.data, {
+        userId: principal.userId,
+        email: principal.email,
+        ipAddress: request.ip,
+        userAgent: request.headers['user-agent'],
+      });
+    },
   );
 
   app.post(
@@ -310,6 +348,60 @@ export async function registerPlayRoutes(
             userAgent: request.headers['user-agent'],
           },
         );
+      } catch (err) {
+        return handlePlayError(err, reply);
+      }
+    },
+  );
+
+  app.get(
+    '/api/v1/publisher/play/aab-gates',
+    {
+      preHandler: [
+        guards.authenticateSession,
+        guards.requirePermission(PERMISSIONS.PUBLISHER_PLAY_READ),
+      ],
+    },
+    async (request, reply) => {
+      const parsed = PreAabGateQuerySchema.safeParse(request.query);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid Pre-AAB Release Gate query.',
+          details: parsed.error.flatten(),
+        });
+      }
+      return aabGatesService.listGates(parsed.data);
+    },
+  );
+
+  app.post(
+    '/api/v1/publisher/play/aab-gates/evaluate',
+    {
+      preHandler: [
+        guards.verifyCsrf,
+        guards.authenticateSession,
+        guards.requirePermission(PERMISSIONS.PUBLISHER_RELEASES_GATES),
+      ],
+    },
+    async (request, reply) => {
+      const parsed = RunPreAabGateSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid Pre-AAB Release Gate payload.',
+          details: parsed.error.flatten(),
+        });
+      }
+      const principal = request.principal!;
+      try {
+        const res = await aabGatesService.evaluateAndRecordGate(parsed.data, {
+          userId: principal.userId,
+          email: principal.email,
+          ipAddress: request.ip,
+          userAgent: request.headers['user-agent'],
+        });
+        return reply.code(201).send(res);
       } catch (err) {
         return handlePlayError(err, reply);
       }

@@ -9,8 +9,10 @@ describe('Phase 6 Google Play Developer Integration (OAuth, Links, Reviews, Vita
   const env = {
     ...getEnv(),
     NODE_ENV: 'test' as const,
-    GOOGLE_OAUTH_CLIENT_ID: 'test-client-id.apps.googleusercontent.com',
-    GOOGLE_OAUTH_CLIENT_SECRET: 'test-client-secret',
+    GOOGLE_OAUTH_CLIENT_ID: 'admob-client-id.apps.googleusercontent.com',
+    GOOGLE_OAUTH_CLIENT_SECRET: 'admob-client-secret',
+    PLAY_OAUTH_CLIENT_ID: 'play-isolated-client.apps.googleusercontent.com',
+    PLAY_OAUTH_CLIENT_SECRET: 'play-isolated-secret',
     GOOGLE_OAUTH_REDIRECT_URI: 'http://127.0.0.1:4100/api/v1/publisher/google-auth/callback',
   };
   const prisma = createPrismaClient(env.DATABASE_URL);
@@ -22,23 +24,33 @@ describe('Phase 6 Google Play Developer Integration (OAuth, Links, Reviews, Vita
 
   let createdGameId: string | null = null;
   let createdPlayLinkId: string | null = null;
+  let lastTokenExchangeBody = '';
+  let omitPlayScopeOnce = false;
   const createdUserEmails: string[] = [];
 
   const mockFetch: typeof fetch = async (input, init) => {
     const url = typeof input === 'string' ? input : input.toString();
 
     if (url === 'https://oauth2.googleapis.com/token') {
+      lastTokenExchangeBody = String(init?.body ?? '');
+      const scope = omitPlayScopeOnce
+        ? 'openid email profile'
+        : 'openid email profile https://www.googleapis.com/auth/androidpublisher https://www.googleapis.com/auth/playdeveloperreporting';
+      omitPlayScopeOnce = false;
       return new Response(
         JSON.stringify({
           access_token: 'phase6-play-token',
           refresh_token: 'phase6-play-refresh',
           expires_in: 3600,
           token_type: 'Bearer',
-          scope:
-            'openid email profile https://www.googleapis.com/auth/androidpublisher https://www.googleapis.com/auth/playdeveloperreporting',
+          scope,
         }),
         { status: 200 },
       );
+    }
+
+    if (url === 'https://oauth2.googleapis.com/revoke') {
+      return new Response('', { status: 200 });
     }
 
     if (url === 'https://openidconnect.googleapis.com/v1/userinfo') {
@@ -293,6 +305,15 @@ describe('Phase 6 Google Play Developer Integration (OAuth, Links, Reviews, Vita
       await prisma.game.delete({ where: { id: createdGameId } });
     }
 
+    const conns = await prisma.googleConnection.findMany({
+      where: { OR: [{ googleAccountEmail: 'play-console-test@ess.local' }, { googleSubjectId: playSub }] },
+      select: { id: true },
+    });
+    if (conns.length > 0) {
+      await prisma.auditLog.deleteMany({
+        where: { resourceType: 'GoogleConnection', resourceId: { in: conns.map((c) => c.id) } },
+      });
+    }
     await prisma.googleConnection.deleteMany({
       where: { OR: [{ googleAccountEmail: 'play-console-test@ess.local' }, { googleSubjectId: playSub }] },
     });
@@ -332,7 +353,25 @@ describe('Phase 6 Google Play Developer Integration (OAuth, Links, Reviews, Vita
     expect(gRes.statusCode).toBe(201);
     createdGameId = gRes.json().game.id as string;
 
-    // 1. Connect Play OAuth
+    // 1a. Missing required Play scope rejects cleanly and routes back to /google-play?oauth=error
+    const deniedPlayStart = await app.inject({
+      method: 'POST',
+      url: '/api/v1/publisher/play/connections/start',
+      headers: { cookie: admin.cookies, 'x-csrf-token': admin.csrf },
+    });
+    expect(deniedPlayStart.statusCode).toBe(200);
+    const deniedAuthUrl = new URL(deniedPlayStart.json().authorizationUrl as string);
+    expect(deniedAuthUrl.searchParams.get('client_id')).toBe('play-isolated-client.apps.googleusercontent.com');
+    expect(deniedAuthUrl.searchParams.get('prompt')).toBe('select_account consent');
+    omitPlayScopeOnce = true;
+    const deniedCb = await app.inject({
+      method: 'GET',
+      url: `/api/v1/publisher/google-auth/callback?code=missing-scope&state=${encodeURIComponent(deniedAuthUrl.searchParams.get('state')!)}`,
+    });
+    expect(deniedCb.statusCode).toBe(302);
+    expect(deniedCb.headers.location).toContain('/super-admin/publisher/google-play?oauth=error');
+
+    // 1b. Connect Play OAuth with isolated Play OAuth client credentials
     const startPlay = await app.inject({
       method: 'POST',
       url: '/api/v1/publisher/play/connections/start',
@@ -346,6 +385,7 @@ describe('Phase 6 Google Play Developer Integration (OAuth, Links, Reviews, Vita
     });
     expect(cbPlay.statusCode).toBe(302);
     expect(cbPlay.headers.location).toContain('/super-admin/publisher/google-play?oauth=connected');
+    expect(lastTokenExchangeBody).toContain('client_id=play-isolated-client.apps.googleusercontent.com');
 
     const ovRes = await app.inject({
       method: 'GET',
@@ -508,5 +548,18 @@ describe('Phase 6 Google Play Developer Integration (OAuth, Links, Reviews, Vita
     });
     expect(txRow?.source).toBe('PLAY_PURCHASE');
     expect(txRow?.status).toBe('VERIFIED');
+
+    // 7. Disconnect audits specifically as GOOGLE_PLAY_DISCONNECTED
+    const disconnectPlayRes = await app.inject({
+      method: 'DELETE',
+      url: `/api/v1/publisher/google-auth/connections/${connectionId}`,
+      headers: { cookie: admin.cookies, 'x-csrf-token': admin.csrf },
+    });
+    expect(disconnectPlayRes.statusCode).toBe(200);
+    expect(disconnectPlayRes.json().status).toBe('REVOKED');
+    const playDisconnectAudit = await prisma.auditLog.findFirst({
+      where: { resourceId: connectionId, action: 'GOOGLE_PLAY_DISCONNECTED' },
+    });
+    expect(playDisconnectAudit).toBeTruthy();
   });
 });

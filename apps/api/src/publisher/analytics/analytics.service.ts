@@ -5,20 +5,35 @@ import type {
   AnalyticsFilterQuery,
   AnalyticsGamesQuery,
   AnalyticsGroupBy,
+  CohortAnalyticsQuery,
+  ComputeReconciliationInput,
   SyncAnalyticsInput,
 } from '@ess/shared';
 import type { Prisma, PrismaClient } from '../../generated/prisma/client.js';
 import { recordAuditEvent } from '../../core/audit/audit.service.js';
 import { computeDimensionHash } from '../../core/secrets/crypto.service.js';
 import type { GoogleOAuthService } from '../google-auth/google-oauth.service.js';
+import type { UnityAdsService } from '../unity-ads/unity-ads.service.js';
 import {
   AdMobReportingClient,
   AnalyticsUpstreamError,
   Ga4AnalyticsClient,
 } from './analytics-clients.js';
+import { queryCohortAndArpdauIntelligence } from './cohorts.service.js';
+import {
+  computeAndPersistReconciliation,
+  queryNetworkComparison,
+} from './reconciliation.service.js';
 
 export interface AnalyticsActor {
   userId: string;
+  email: string;
+  ipAddress?: string;
+  userAgent?: string;
+}
+
+export interface SystemAnalyticsActor {
+  userId?: string | null;
   email: string;
   ipAddress?: string;
   userAgent?: string;
@@ -166,24 +181,7 @@ function sanitizeCsvCell(value: string | number | null | undefined): string {
   return safe;
 }
 
-function formatMicrosToDecimal(micros: bigint): string {
-  const neg = micros < 0n ? '-' : '';
-  const abs = micros < 0n ? -micros : micros;
-  const whole = abs / 1_000_000n;
-  const frac = (abs % 1_000_000n).toString().padStart(6, '0').slice(0, 2);
-  return `${neg}${whole.toString()}.${frac}`;
-}
-
-function calcEcpm(micros: bigint, impressions: bigint): string | null {
-  if (impressions <= 0n) return null;
-  const val = (Number(micros) / 1_000_000 / Number(impressions)) * 1000;
-  return val.toFixed(2);
-}
-
-function calcPct(numerator: bigint, denominator: bigint): string | null {
-  if (denominator <= 0n) return null;
-  return ((Number(numerator) / Number(denominator)) * 100).toFixed(2);
-}
+import { calcEcpm, calcPct, formatMicrosToDecimal } from './reporting-math.js';
 
 export class AnalyticsService {
   constructor(
@@ -191,6 +189,7 @@ export class AnalyticsService {
     private readonly oauthService: GoogleOAuthService,
     private readonly adMobReportingClient: AdMobReportingClient,
     private readonly ga4Client: Ga4AnalyticsClient,
+    private readonly unityAdsService?: UnityAdsService,
   ) {}
 
   private buildMetricWhere(
@@ -248,7 +247,7 @@ export class AnalyticsService {
     return { gameId, ga4PropertyId: updated.ga4PropertyId };
   }
 
-  async syncAnalytics(input: SyncAnalyticsInput, actor: AnalyticsActor) {
+  async syncAnalytics(input: SyncAnalyticsInput, actor: AnalyticsActor | SystemAnalyticsActor) {
     const window = resolveAnalyticsDateWindow(input.datePreset, input.startDate, input.endDate);
     const adMobAccounts = await this.prisma.adMobAccount.findMany({
       where: {
@@ -544,7 +543,21 @@ export class AnalyticsService {
                 startDate: window.startIso,
                 endDate: window.endIso,
               });
+              const mergedGaRows = new Map<
+                string,
+                { date: string; countryCode: string; platform: string; activeUsers: number; newUsers: number }
+              >();
               for (const r of gaRows) {
+                const mergeKey = `${r.date}|${r.countryCode}|${r.platform}`;
+                const prev = mergedGaRows.get(mergeKey);
+                if (prev) {
+                  prev.activeUsers += r.activeUsers;
+                  prev.newUsers += r.newUsers;
+                } else {
+                  mergedGaRows.set(mergeKey, { ...r });
+                }
+              }
+              for (const r of mergedGaRows.values()) {
                 const dimHash = computeDimensionHash({
                   propertyId: prof.ga4PropertyId,
                   countryCode: r.countryCode,
@@ -601,6 +614,34 @@ export class AnalyticsService {
       }
     }
 
+    let unityAppsSynced = 0;
+    let unityStatsRowsSynced = 0;
+    let unityWarning: string | null = null;
+    if (input.includeUnity !== false && this.unityAdsService) {
+      const unityConns = await this.prisma.unityAdsConnection.findMany({
+        where: { status: 'CONNECTED' },
+        select: { id: true, organizationId: true, hasManageCredentials: true, hasStatsApiKey: true },
+      });
+      for (const uc of unityConns) {
+        try {
+          const uRes = await this.unityAdsService.syncConnection(
+            uc.id,
+            {
+              includeStats: uc.hasStatsApiKey,
+              startDate: window.startIso,
+              endDate: window.endIso,
+            },
+            actor,
+          );
+          unityAppsSynced += uRes.appsSynced;
+          unityStatsRowsSynced += uRes.statsRowsSynced;
+        } catch (err) {
+          unityWarning =
+            err instanceof Error ? err.message : `Unity Ads org ${uc.organizationId} sync failed`;
+        }
+      }
+    }
+
     await recordAuditEvent(this.prisma, {
       actorUserId: actor.userId,
       actorEmail: actor.email,
@@ -610,12 +651,22 @@ export class AnalyticsService {
       ipAddress: actor.ipAddress,
       userAgent: actor.userAgent,
       status: 'SUCCESS',
-      metadata: { totalAdMobRows, ga4RowsSynced, dateRange: `${window.startIso}..${window.endIso}` },
+      metadata: {
+        totalAdMobRows,
+        ga4RowsSynced,
+        unityAppsSynced,
+        unityStatsRowsSynced,
+        unityWarning,
+        dateRange: `${window.startIso}..${window.endIso}`,
+      },
     });
 
     return {
       totalAdMobRows,
       ga4RowsSynced,
+      unityAppsSynced,
+      unityStatsRowsSynced,
+      unityWarning,
       syncedAccounts,
       window: { startDate: window.startIso, endDate: window.endIso },
     };
@@ -773,6 +824,150 @@ export class AnalyticsService {
     const adMobConnected = connections.some((c) => c.provider === 'ADMOB' && c.status === 'CONNECTED');
     const hasAudienceRows = audienceAgg._count._all > 0;
 
+    const {
+      buildCombinedUsdSummary,
+      queryConsolidatedUnityOverview,
+      queryMediationUnityOverlap,
+      queryPortfolioCoverageStats,
+      queryTelemetryWindow,
+    } = await import('./provider-consolidation.service.js');
+    const { enumerateIsoDateRange } = await import('./reporting-math.js');
+
+    const [unityAdsOverview, telemetryOverview, mediationOverlap, coverageStats] = await Promise.all([
+      queryConsolidatedUnityOverview(this.prisma, filter, activeWindow),
+      queryTelemetryWindow(this.prisma, activeWindow.startDate, activeWindow.endDate, filter.gameId),
+      queryMediationUnityOverlap(this.prisma, activeWindow.startDate, activeWindow.endDate, filter.gameId),
+      queryPortfolioCoverageStats(this.prisma),
+    ]);
+
+    const adMobSeries = Array.from(seriesMap.values()).map((b) => ({
+      date: b.date,
+      currencyCode: b.currencyCode,
+      estimatedEarningsMicros: b.earnings.toString(),
+      estimatedEarnings: formatMicrosToDecimal(b.earnings),
+      impressions: b.impressions.toString(),
+      adRequests: b.requests.toString(),
+      matchedRequests: b.matched.toString(),
+      clicks: b.clicks.toString(),
+      eCpm: calcEcpm(b.earnings, b.impressions),
+    }));
+
+    // Align AdMob (USD) and Unity Ads (USD) across daily/grouped buckets without merging impressions & starts.
+    const combinedBucketMap = new Map<
+      string,
+      {
+        date: string;
+        adMobUsdMicros: bigint;
+        adMobImpressions: bigint;
+        adMobRequests: bigint;
+        unityAdsRevenueMicros: bigint;
+        unityAdsStarts: bigint;
+        unityAdsRequests: bigint;
+        adMobCurrencies: Array<{ currencyCode: string; estimatedEarnings: string }>;
+        hasAdMobData: boolean;
+        hasUnityData: boolean;
+      }
+    >();
+
+    if (filter.groupBy === 'daily') {
+      for (const iso of enumerateIsoDateRange(activeWindow.startIso, activeWindow.endIso)) {
+        combinedBucketMap.set(iso, {
+          date: iso,
+          adMobUsdMicros: 0n,
+          adMobImpressions: 0n,
+          adMobRequests: 0n,
+          unityAdsRevenueMicros: 0n,
+          unityAdsStarts: 0n,
+          unityAdsRequests: 0n,
+          adMobCurrencies: [],
+          hasAdMobData: false,
+          hasUnityData: false,
+        });
+      }
+    }
+
+    for (const pt of adMobSeries) {
+      const bucket = combinedBucketMap.get(pt.date) ?? {
+        date: pt.date,
+        adMobUsdMicros: 0n,
+        adMobImpressions: 0n,
+        adMobRequests: 0n,
+        unityAdsRevenueMicros: 0n,
+        unityAdsStarts: 0n,
+        unityAdsRequests: 0n,
+        adMobCurrencies: [],
+        hasAdMobData: false,
+        hasUnityData: false,
+      };
+      bucket.hasAdMobData = true;
+      bucket.adMobImpressions += BigInt(pt.impressions);
+      bucket.adMobRequests += BigInt(pt.adRequests);
+      if (pt.currencyCode === 'USD') {
+        bucket.adMobUsdMicros += BigInt(pt.estimatedEarningsMicros);
+      }
+      bucket.adMobCurrencies.push({
+        currencyCode: pt.currencyCode,
+        estimatedEarnings: pt.estimatedEarnings,
+      });
+      combinedBucketMap.set(pt.date, bucket);
+    }
+
+    for (const ut of unityAdsOverview.timeSeries) {
+      const bucket = combinedBucketMap.get(ut.date) ?? {
+        date: ut.date,
+        adMobUsdMicros: 0n,
+        adMobImpressions: 0n,
+        adMobRequests: 0n,
+        unityAdsRevenueMicros: 0n,
+        unityAdsStarts: 0n,
+        unityAdsRequests: 0n,
+        adMobCurrencies: [],
+        hasAdMobData: false,
+        hasUnityData: false,
+      };
+      bucket.hasUnityData = true;
+      bucket.unityAdsRevenueMicros += BigInt(ut.revenueMicros);
+      bucket.unityAdsStarts += BigInt(ut.starts);
+      bucket.unityAdsRequests += BigInt(ut.adRequests);
+      combinedBucketMap.set(ut.date, bucket);
+    }
+
+    const combinedTimeSeries = Array.from(combinedBucketMap.values())
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .map((b) => {
+        const combinedMicros = b.adMobUsdMicros + b.unityAdsRevenueMicros;
+        const hasAnyData = b.hasAdMobData || b.hasUnityData;
+        return {
+          date: b.date,
+          adMobUsdMicros: b.adMobUsdMicros.toString(),
+          adMobEstimatedEarningsUsd: formatMicrosToDecimal(b.adMobUsdMicros),
+          adMobImpressions: b.adMobImpressions.toString(),
+          adMobRequests: b.adMobRequests.toString(),
+          adMobCurrencies: b.adMobCurrencies,
+          unityAdsRevenueMicros: b.unityAdsRevenueMicros.toString(),
+          unityAdsRevenueUsd: formatMicrosToDecimal(b.unityAdsRevenueMicros),
+          unityAdsStarts: b.unityAdsStarts.toString(),
+          unityAdsRequests: b.unityAdsRequests.toString(),
+          combinedUsdMicros: combinedMicros.toString(),
+          combinedUsd: formatMicrosToDecimal(combinedMicros),
+          hasAdMobData: b.hasAdMobData,
+          hasUnityData: b.hasUnityData,
+          hasAnyData,
+        };
+      });
+
+    const periodCombinedUsd = buildCombinedUsdSummary({
+      adMobByCurrency: currentTotals,
+      unityRevenueMicros: unityAdsOverview.filteredTotals.revenueMicros,
+      unityHasData: unityAdsOverview.filteredTotals.hasData,
+    });
+
+    const todayCombinedUsd = buildCombinedUsdSummary({
+      adMobByCurrency: todayTotals,
+      unityRevenueMicros: unityAdsOverview.summaryWindows.today.revenueMicros,
+      unityHasData: unityAdsOverview.summaryWindows.today.hasData,
+    });
+
     return {
       oauthConfigured: this.oauthService.isConfigured('GA4'),
       connections: connections.map((c) => ({
@@ -790,14 +985,18 @@ export class AnalyticsService {
       },
       status: {
         adMobConnected,
+        unityAdsConnected: unityAdsOverview.connected,
         ga4Connected,
         hasAdMobData: currentTotals.length > 0 || todayTotals.length > 0 || last30Totals.length > 0,
+        hasUnityAdsData: unityAdsOverview.hasData,
         hasGa4Data: hasAudienceRows,
         isEstimated: true,
         lastSyncedAt: latestSync?.finishedAt?.toISOString() ?? adMobAccounts[0]?.lastSyncedAt?.toISOString() ?? null,
+        unityLastSyncedAt: unityAdsOverview.lastSyncedAt,
+        adMobWriteAccessStatus: coverageStats.adMobWriteAccessStatus,
         reportingTimeZone: adMobAccounts[0]?.reportingTimeZone ?? 'UTC',
         partialTodayNote:
-          'AdMob earnings are estimated metrics and today values may adjust prior to settlement.',
+          'AdMob and Unity Ads earnings are estimated reporting metrics; today values adjust prior to final settlement.',
       },
       summaryWindows: {
         today: todayTotals,
@@ -808,23 +1007,22 @@ export class AnalyticsService {
       },
       filteredTotalsByCurrency: currentTotals,
       compareTotalsByCurrency: compareTotals,
+      unityAds: unityAdsOverview,
+      telemetry: telemetryOverview,
+      reconciliation: {
+        todayCombinedUsd,
+        periodCombinedUsd,
+        mediationOverlap,
+        coverageStats,
+      },
       audience: {
         activeUsers: hasAudienceRows ? audienceAgg._sum.activeUsers : null,
         newUsers: hasAudienceRows ? audienceAgg._sum.newUsers : null,
         uniqueAdReach: null,
         uniqueAdReachNote: 'Not available from connected data sources (impressions are never substituted for reach).',
       },
-      timeSeries: Array.from(seriesMap.values()).map((b) => ({
-        date: b.date,
-        currencyCode: b.currencyCode,
-        estimatedEarningsMicros: b.earnings.toString(),
-        estimatedEarnings: formatMicrosToDecimal(b.earnings),
-        impressions: b.impressions.toString(),
-        adRequests: b.requests.toString(),
-        matchedRequests: b.matched.toString(),
-        clicks: b.clicks.toString(),
-        eCpm: calcEcpm(b.earnings, b.impressions),
-      })),
+      timeSeries: adMobSeries,
+      combinedTimeSeries,
     };
   }
 
@@ -852,32 +1050,80 @@ export class AnalyticsService {
         id: true,
         gameKey: true,
         displayName: true,
+        iconUrl: true,
         platform: true,
         status: true,
         publisherProfile: { select: { lastSyncedAt: true, ga4PropertyId: true } },
+        playAppLink: { select: { packageName: true, lastSyncedAt: true } },
+        unityAdsApps: { select: { id: true, unityGameId: true, lastSyncedAt: true } },
+        adMobApps: { select: { id: true } },
       },
     });
 
-    const grouped = await this.prisma.adMobDailyMetric.groupBy({
-      by: ['gameId', 'currencyCode'],
-      where: this.buildMetricWhere(query, window.startDate, window.endDate),
-      _sum: {
-        estimatedEarningsMicros: true,
-        impressions: true,
-        adRequests: true,
-        matchedRequests: true,
-        clicks: true,
-      },
-    });
-
-    const compareGrouped =
+    const unityFilterDisabled = Boolean(query.adUnitId || query.adSourceId || query.adMobAppId);
+    const [grouped, compareGrouped, unityGrouped, audienceByGame, telemetryByGame] = await Promise.all([
+      this.prisma.adMobDailyMetric.groupBy({
+        by: ['gameId', 'currencyCode'],
+        where: this.buildMetricWhere(query, window.startDate, window.endDate),
+        _sum: {
+          estimatedEarningsMicros: true,
+          impressions: true,
+          adRequests: true,
+          matchedRequests: true,
+          clicks: true,
+        },
+      }),
       window.compareStartDate && window.compareEndDate
-        ? await this.prisma.adMobDailyMetric.groupBy({
+        ? this.prisma.adMobDailyMetric.groupBy({
             by: ['gameId', 'currencyCode'],
             where: this.buildMetricWhere(query, window.compareStartDate, window.compareEndDate),
             _sum: { estimatedEarningsMicros: true },
           })
-        : [];
+        : Promise.resolve([]),
+      unityFilterDisabled
+        ? Promise.resolve([])
+        : this.prisma.unityAdsDailyMetric.groupBy({
+            by: ['gameId'],
+            where: {
+              reportDate: { gte: window.startDate, lte: window.endDate },
+              gameId: { not: null },
+              ...(query.gameId ? { gameId: query.gameId } : {}),
+              ...(query.countryCode ? { countryCode: query.countryCode } : {}),
+              ...(query.platform ? { platform: { equals: query.platform, mode: 'insensitive' } } : {}),
+            },
+            _count: { _all: true },
+            _sum: {
+              estimatedRevenueMicros: true,
+              adRequests: true,
+              availableCount: true,
+              starts: true,
+              views: true,
+            },
+          }),
+      this.prisma.audienceDailyMetric.groupBy({
+        by: ['gameId'],
+        where: {
+          reportDate: { gte: window.startDate, lte: window.endDate },
+          ...(query.gameId ? { gameId: query.gameId } : {}),
+          ...(query.countryCode ? { countryCode: query.countryCode } : {}),
+        },
+        _count: { _all: true },
+        _sum: { activeUsers: true, newUsers: true },
+      }),
+      this.prisma.gameMatchStatDaily.groupBy({
+        by: ['gameId'],
+        where: {
+          date: { gte: window.startDate, lte: window.endDate },
+          ...(query.gameId ? { gameId: query.gameId } : {}),
+        },
+        _count: { _all: true },
+        _sum: { downloads: true, matchesPlayed: true },
+      }),
+    ]);
+
+    const unityMap = new Map(unityGrouped.filter((u) => Boolean(u.gameId)).map((u) => [u.gameId!, u]));
+    const audMap = new Map(audienceByGame.map((a) => [a.gameId, a]));
+    const telMap = new Map(telemetryByGame.map((t) => [t.gameId, t]));
 
     const totalRevenueByCurrency = new Map<string, bigint>();
     for (const row of grouped) {
@@ -903,12 +1149,44 @@ export class AnalyticsService {
     const rows = [];
     for (const game of games) {
       const gameCurrencies = metricsByGame.get(game.id) ?? [];
+      const uRow = unityMap.get(game.id);
+      const uHasData = Boolean(uRow && uRow._count._all > 0);
+      const uRevMicros = uRow?._sum.estimatedRevenueMicros ?? 0n;
+      const uReq = uRow?._sum.adRequests ?? 0n;
+      const uAvail = uRow?._sum.availableCount ?? 0n;
+      const uStarts = uRow?._sum.starts ?? 0n;
+      const uViews = uRow?._sum.views ?? 0n;
+      const unitySummary = {
+        linked: game.unityAdsApps.length > 0,
+        hasData: uHasData,
+        revenueMicros: uRevMicros.toString(),
+        revenueUsd: uHasData ? formatMicrosToDecimal(uRevMicros) : null,
+        adRequests: uReq.toString(),
+        starts: uStarts.toString(),
+        views: uViews.toString(),
+        fillRatePct: calcPct(uAvail, uReq),
+        eCpmUsd: uHasData ? calcEcpm(uRevMicros, uStarts) : null,
+      };
+
+      const audRow = audMap.get(game.id);
+      const hasAud = Boolean(audRow && audRow._count._all > 0);
+      const telRow = telMap.get(game.id);
+      const hasTel = Boolean(telRow && telRow._count._all > 0);
+      const integrationsSummary = {
+        playLinked: Boolean(game.playAppLink),
+        adMobLinked: game.adMobApps.length > 0,
+        unityAdsLinked: game.unityAdsApps.length > 0,
+        ga4Linked: Boolean(game.publisherProfile?.ga4PropertyId),
+      };
+
       if (gameCurrencies.length === 0) {
         if (query.currencyCode) continue;
+        const combinedUsdMicros = uHasData ? uRevMicros : 0n;
         rows.push({
           gameId: game.id,
           gameKey: game.gameKey,
           displayName: game.displayName,
+          iconUrl: game.iconUrl,
           platform: game.platform,
           currencyCode: null as string | null,
           estimatedEarningsMicros: '0',
@@ -925,6 +1203,17 @@ export class AnalyticsService {
           previousDeltaPct: null as string | null,
           lastSyncedAt: game.publisherProfile?.lastSyncedAt?.toISOString() ?? null,
           hasData: false,
+          hasUnityData: uHasData,
+          hasAnyData: uHasData || hasAud || hasTel,
+          combinedUsdMicros: combinedUsdMicros.toString(),
+          combinedUsd: uHasData ? formatMicrosToDecimal(combinedUsdMicros) : null,
+          unityAds: unitySummary,
+          audience: {
+            activeUsers: hasAud ? (audRow?._sum.activeUsers ?? 0) : null,
+            newUsers: hasAud ? (audRow?._sum.newUsers ?? 0) : null,
+          },
+          downloads: hasTel ? (telRow?._sum.downloads ?? 0) : null,
+          integrations: integrationsSummary,
         });
       } else {
         for (const m of gameCurrencies) {
@@ -940,10 +1229,14 @@ export class AnalyticsService {
             deltaPct = (((Number(earnings) - Number(prevEarnings)) / Number(prevEarnings)) * 100).toFixed(1);
           }
 
+          const adMobUsdPart = m.currencyCode === 'USD' ? earnings : 0n;
+          const combinedUsdMicros = adMobUsdPart + (m.currencyCode === 'USD' ? uRevMicros : 0n);
+
           rows.push({
             gameId: game.id,
             gameKey: game.gameKey,
             displayName: game.displayName,
+            iconUrl: game.iconUrl,
             platform: game.platform,
             currencyCode: m.currencyCode,
             estimatedEarningsMicros: earnings.toString(),
@@ -960,6 +1253,18 @@ export class AnalyticsService {
             previousDeltaPct: deltaPct,
             lastSyncedAt: game.publisherProfile?.lastSyncedAt?.toISOString() ?? null,
             hasData: true,
+            hasUnityData: uHasData,
+            hasAnyData: true,
+            combinedUsdMicros: combinedUsdMicros.toString(),
+            combinedUsd:
+              m.currencyCode === 'USD' || uHasData ? formatMicrosToDecimal(combinedUsdMicros) : null,
+            unityAds: unitySummary,
+            audience: {
+              activeUsers: hasAud ? (audRow?._sum.activeUsers ?? 0) : null,
+              newUsers: hasAud ? (audRow?._sum.newUsers ?? 0) : null,
+            },
+            downloads: hasTel ? (telRow?._sum.downloads ?? 0) : null,
+            integrations: integrationsSummary,
           });
         }
       }
@@ -981,8 +1286,12 @@ export class AnalyticsService {
         case 'ecpm':
           return ((Number(a.eCpm ?? -1)) - (Number(b.eCpm ?? -1))) * dir;
         case 'revenue':
-        default:
-          return (Number(a.estimatedEarningsMicros) - Number(b.estimatedEarningsMicros)) * dir;
+        default: {
+          const revA = BigInt(a.estimatedEarningsMicros) + (a.currencyCode === 'USD' || !a.currencyCode ? BigInt(a.unityAds.revenueMicros) : 0n);
+          const revB = BigInt(b.estimatedEarningsMicros) + (b.currencyCode === 'USD' || !b.currencyCode ? BigInt(b.unityAds.revenueMicros) : 0n);
+          if (revA === revB) return 0;
+          return (revA > revB ? 1 : -1) * dir;
+        }
       }
     });
 
@@ -1006,7 +1315,17 @@ export class AnalyticsService {
     const netWhere = this.buildMetricWhere(filter, window.startDate, window.endDate, 'NETWORK');
     const medWhere = this.buildMetricWhere(filter, window.startDate, window.endDate, 'MEDIATION');
 
-    const [byCountry, byFormat, byUnitRaw, bySourceRaw, audienceByCountry] = await Promise.all([
+    const unityBreakdownWhere =
+      filter.adUnitId || filter.adSourceId || filter.adMobAppId
+        ? null
+        : {
+            reportDate: { gte: window.startDate, lte: window.endDate },
+            ...(filter.gameId ? { gameId: filter.gameId } : {}),
+            ...(filter.countryCode ? { countryCode: filter.countryCode } : {}),
+            ...(filter.platform ? { platform: { equals: filter.platform, mode: 'insensitive' as const } } : {}),
+          };
+
+    const [byCountry, byFormat, byUnitRaw, bySourceRaw, audienceByCountry, unityByCountryRaw, unityByPlacementRaw] = await Promise.all([
       this.prisma.adMobDailyMetric.groupBy({
         by: ['countryCode', 'currencyCode'],
         where: netWhere,
@@ -1046,6 +1365,24 @@ export class AnalyticsService {
         orderBy: { _sum: { activeUsers: 'desc' } },
         take: 25,
       }),
+      unityBreakdownWhere
+        ? this.prisma.unityAdsDailyMetric.groupBy({
+            by: ['countryCode'],
+            where: unityBreakdownWhere,
+            _sum: { estimatedRevenueMicros: true, adRequests: true, availableCount: true, starts: true, views: true },
+            orderBy: { _sum: { estimatedRevenueMicros: 'desc' } },
+            take: 25,
+          })
+        : Promise.resolve([]),
+      unityBreakdownWhere
+        ? this.prisma.unityAdsDailyMetric.groupBy({
+            by: ['placementKey', 'platform'],
+            where: unityBreakdownWhere,
+            _sum: { estimatedRevenueMicros: true, adRequests: true, availableCount: true, starts: true, views: true },
+            orderBy: { _sum: { estimatedRevenueMicros: 'desc' } },
+            take: 25,
+          })
+        : Promise.resolve([]),
     ]);
 
     const unitIds = byUnitRaw
@@ -1105,10 +1442,53 @@ export class AnalyticsService {
         activeUsers: r._sum.activeUsers ?? 0,
         newUsers: r._sum.newUsers ?? 0,
       })),
+      unityByCountry: unityByCountryRaw.map((r) => ({
+        countryCode: r.countryCode || 'UNKNOWN',
+        revenueUsd: formatMicrosToDecimal(r._sum.estimatedRevenueMicros ?? 0n),
+        adRequests: (r._sum.adRequests ?? 0n).toString(),
+        starts: (r._sum.starts ?? 0n).toString(),
+        views: (r._sum.views ?? 0n).toString(),
+        fillRatePct: calcPct(r._sum.availableCount ?? 0n, r._sum.adRequests ?? 0n),
+        eCpmUsd: calcEcpm(r._sum.estimatedRevenueMicros ?? 0n, r._sum.starts ?? 0n),
+      })),
+      unityByPlacement: unityByPlacementRaw.map((r) => ({
+        placementKey: r.placementKey || 'default',
+        platform: r.platform || 'Unknown',
+        revenueUsd: formatMicrosToDecimal(r._sum.estimatedRevenueMicros ?? 0n),
+        adRequests: (r._sum.adRequests ?? 0n).toString(),
+        starts: (r._sum.starts ?? 0n).toString(),
+        views: (r._sum.views ?? 0n).toString(),
+        fillRatePct: calcPct(r._sum.availableCount ?? 0n, r._sum.adRequests ?? 0n),
+        eCpmUsd: calcEcpm(r._sum.estimatedRevenueMicros ?? 0n, r._sum.starts ?? 0n),
+      })),
     };
   }
 
-  async exportReport(query: AnalyticsExportQuery, actor: AnalyticsActor) {
+  async getNetworkComparison(filter: AnalyticsFilterQuery) {
+    const activeWindow = resolveAnalyticsDateWindow(
+      filter.datePreset,
+      filter.startDate,
+      filter.endDate,
+      filter.compare,
+    );
+    return queryNetworkComparison(this.prisma, filter, activeWindow);
+  }
+
+  async runReconciliation(input: ComputeReconciliationInput, actor: AnalyticsActor) {
+    const activeWindow = resolveAnalyticsDateWindow(
+      input.datePreset,
+      input.startDate,
+      input.endDate,
+      'none',
+    );
+    return computeAndPersistReconciliation(this.prisma, input, actor, activeWindow);
+  }
+
+  async getCohorts(query: CohortAnalyticsQuery) {
+    return queryCohortAndArpdauIntelligence(this.prisma, query);
+  }
+
+  async exportReport(query: AnalyticsExportQuery, actor: AnalyticsActor | SystemAnalyticsActor) {
     let payload: unknown;
     let headers: string[] = [];
     let csvRows: Array<Array<string | number | null>> = [];
@@ -1125,15 +1505,21 @@ export class AnalyticsService {
       headers = [
         'Game',
         'Game Key',
-        'Currency',
-        'Estimated Revenue',
-        'Impressions',
-        'Requests',
-        'Matched Requests',
-        'Match Rate (%)',
-        'Show Rate (%)',
-        'eCPM',
-        'Clicks',
+        'AdMob Currency',
+        'AdMob Est. Revenue',
+        'AdMob Impressions',
+        'AdMob Requests',
+        'AdMob Matched Requests',
+        'AdMob Match Rate (%)',
+        'AdMob Show Rate (%)',
+        'AdMob eCPM',
+        'AdMob Clicks',
+        'Unity Ads Est. Revenue (USD)',
+        'Unity Ads Starts',
+        'Unity Ads eCPM (USD)',
+        'Combined Est. Revenue (USD)',
+        'GA4 Active Users',
+        'Downloads',
       ];
       csvRows = data.items.map((r) => [
         r.displayName,
@@ -1147,6 +1533,12 @@ export class AnalyticsService {
         r.showRatePct ?? 'Unavailable',
         r.eCpm ?? 'Unavailable',
         r.clicks,
+        r.unityAds?.revenueUsd ?? 'Unavailable',
+        r.unityAds?.hasData ? r.unityAds.starts : 'Unavailable',
+        r.unityAds?.eCpmUsd ?? 'Unavailable',
+        r.combinedUsd ?? 'Unavailable',
+        r.audience?.activeUsers !== null && r.audience?.activeUsers !== undefined ? r.audience.activeUsers : 'Unavailable',
+        r.downloads !== null && r.downloads !== undefined ? r.downloads : 'Unavailable',
       ]);
     } else if (query.scope === 'daily') {
       const ov = await this.getOverview(query);
@@ -1195,11 +1587,14 @@ export class AnalyticsService {
       metadata: { format: query.format, scope: query.scope, datePreset: query.datePreset },
     });
 
+    const rowCount = Array.isArray(payload) ? payload.length : csvRows.length;
+
     if (query.format === 'json') {
       return {
         contentType: 'application/json; charset=utf-8',
         filename: `ess-analytics-${query.scope}-${query.datePreset}.json`,
         body: JSON.stringify({ exportedAt: new Date().toISOString(), items: payload }, null, 2),
+        rowCount,
       };
     }
 
@@ -1212,6 +1607,7 @@ export class AnalyticsService {
       contentType: 'text/csv; charset=utf-8',
       filename: `ess-analytics-${query.scope}-${query.datePreset}.csv`,
       body: lines.join('\r\n'),
+      rowCount,
     };
   }
 }

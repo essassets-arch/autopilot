@@ -176,6 +176,7 @@ namespace ESS.PublisherSDK.Security
                     ExcludePremiumUsers = GetBool(p, "excludePremiumUsers", true),
                     RequireConsent = GetBool(p, "requireConsent", true),
                     ChildDirectedDefault = GetBool(p, "childDirectedDefault", false),
+                    GameplayBannerLocked = GetBool(p, "gameplayBannerLocked", true),
                 };
 
                 if (p.TryGetValue("rewardedRules", out object rwObj) && rwObj is Dictionary<string, object> rw)
@@ -206,13 +207,59 @@ namespace ESS.PublisherSDK.Security
                             Format = GetString(item, "format") ?? string.Empty,
                             Enabled = GetBool(item, "enabled", false),
                             AdUnitId = GetString(item, "adUnitId"),
+                            AndroidAdUnitId = GetString(item, "androidAdUnitId"),
+                            IosAdUnitId = GetString(item, "iosAdUnitId"),
                             RewardItem = GetString(item, "rewardItem"),
                             RewardAmount = item.ContainsKey("rewardAmount") && item["rewardAmount"] != null
                                 ? (int?)GetLong(item, "rewardAmount", 0)
                                 : null,
                             CooldownSeconds = (int)GetLong(item, "cooldownSeconds", payload.Policy.CooldownSeconds),
                             MaxPerSession = (int)GetLong(item, "maxPerSession", payload.Policy.SessionCap),
+                            DailyCap = (int)GetLong(item, "dailyCap", payload.Policy.SessionCap),
                         };
+                    }
+                }
+            }
+
+            if (dict.TryGetValue("liveOps", out object loObj) && loObj is Dictionary<string, object> lo)
+            {
+                payload.LiveOps = new EssLiveOpsConfig
+                {
+                    MaintenanceMode = GetBool(lo, "maintenanceMode", false),
+                    MaintenanceMessage = GetString(lo, "maintenanceMessage"),
+                    CoinMultiplier = GetDouble(lo, "coinMultiplier", 1.0),
+                    BotWaitSeconds = (int)GetLong(lo, "botWaitSeconds", 15),
+                    MinSupportedVersion = GetString(lo, "minSupportedVersion"),
+                    ForceUpdateUrl = GetString(lo, "forceUpdateUrl"),
+                    InGameAnnouncement = GetString(lo, "inGameAnnouncement"),
+                };
+            }
+
+            if (dict.TryGetValue("unityAds", out object uaObj) && uaObj is Dictionary<string, object> ua)
+            {
+                payload.UnityAds = new UnityAdsSection
+                {
+                    GameId = GetString(ua, "gameId"),
+                    AndroidGameId = GetString(ua, "androidGameId"),
+                    IosGameId = GetString(ua, "iosGameId"),
+                    TestMode = GetBool(ua, "testMode", false),
+                };
+
+                if (ua.TryGetValue("placements", out object uplObj) && uplObj is Dictionary<string, object> uplMap)
+                {
+                    foreach (KeyValuePair<string, object> kv in uplMap)
+                    {
+                        if (kv.Value is Dictionary<string, object> item)
+                        {
+                            payload.UnityAds.Placements[kv.Key] = new UnityPlacementConfig
+                            {
+                                PlacementKey = kv.Key,
+                                Format = GetString(item, "format") ?? string.Empty,
+                                Enabled = GetBool(item, "enabled", true),
+                                CooldownSeconds = (int)GetLong(item, "cooldownSeconds", payload.Policy.CooldownSeconds),
+                                MaxPerSession = (int)GetLong(item, "maxPerSession", payload.Policy.SessionCap),
+                            };
+                        }
                     }
                 }
             }
@@ -258,6 +305,21 @@ namespace ESS.PublisherSDK.Security
             if (dict.TryGetValue(key, out object val) && val is bool b)
             {
                 return b;
+            }
+            return fallback;
+        }
+
+        private static double GetDouble(Dictionary<string, object> dict, string key, double fallback)
+        {
+            if (dict.TryGetValue(key, out object val) && val != null)
+            {
+                if (val is double d) return d;
+                if (val is long l) return l;
+                if (val is int i) return i;
+                if (double.TryParse(val.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed))
+                {
+                    return parsed;
+                }
             }
             return fallback;
         }

@@ -36,6 +36,45 @@ namespace ESS.PublisherSDK.Configuration
         public bool KillSwitchActive { get; set; }
         public AdPolicyConfig Policy { get; set; } = new AdPolicyConfig();
         public Dictionary<string, PlacementConfig> Placements { get; set; } = new Dictionary<string, PlacementConfig>();
+        public UnityAdsSection UnityAds { get; set; } = new UnityAdsSection();
+        public EssLiveOpsConfig LiveOps { get; set; } = new EssLiveOpsConfig();
+    }
+
+    public sealed class UnityAdsSection
+    {
+        public string GameId { get; set; }
+        public string AndroidGameId { get; set; }
+        public string IosGameId { get; set; }
+        public bool TestMode { get; set; }
+        public Dictionary<string, UnityPlacementConfig> Placements { get; set; } = new Dictionary<string, UnityPlacementConfig>();
+    }
+
+    public sealed class UnityPlacementConfig
+    {
+        public string PlacementKey { get; set; }
+        public string Format { get; set; }
+        public bool Enabled { get; set; } = true;
+        public int CooldownSeconds { get; set; }
+        public int MaxPerSession { get; set; }
+    }
+
+    public sealed class EssLiveOpsConfig
+    {
+        public bool MaintenanceMode { get; set; }
+        public string MaintenanceMessage { get; set; }
+        public double CoinMultiplier { get; set; } = 1.0;
+        public int BotWaitSeconds { get; set; } = 15;
+        public string MinSupportedVersion { get; set; }
+        public string ForceUpdateUrl { get; set; }
+        public string InGameAnnouncement { get; set; }
+    }
+
+    public sealed class BanCheckResult
+    {
+        public bool Banned { get; set; }
+        public bool ChatMuted { get; set; }
+        public bool ChatShadowMuted { get; set; }
+        public string BanReason { get; set; }
     }
 
     public sealed class AdPolicyConfig
@@ -51,6 +90,7 @@ namespace ESS.PublisherSDK.Configuration
         public bool ExcludePremiumUsers { get; set; } = true;
         public bool RequireConsent { get; set; } = true;
         public bool ChildDirectedDefault { get; set; } = false;
+        public bool GameplayBannerLocked { get; set; } = true;
         public RewardedRulesConfig RewardedRules { get; set; } = new RewardedRulesConfig();
     }
 
@@ -68,10 +108,13 @@ namespace ESS.PublisherSDK.Configuration
         public string Format { get; set; }
         public bool Enabled { get; set; }
         public string AdUnitId { get; set; }
+        public string AndroidAdUnitId { get; set; }
+        public string IosAdUnitId { get; set; }
         public string RewardItem { get; set; }
         public int? RewardAmount { get; set; }
         public int CooldownSeconds { get; set; }
         public int MaxPerSession { get; set; }
+        public int DailyCap { get; set; }
     }
 
     public sealed class VerificationOutcome

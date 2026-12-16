@@ -13,6 +13,7 @@ import {
   sha256Hex,
   timingSafeEqualStrings,
 } from '../secrets/crypto.service.js';
+import { fetchGooglePlayStoreIconUrl } from '../../publisher/google-play/play-icon.service.js';
 
 export interface GameActorContext {
   userId: string;
@@ -31,6 +32,7 @@ export function serializeGameSummary(game: {
   environment: string;
   status: string;
   unityVersion: string | null;
+  iconUrl: string | null;
   lastHeartbeatAt: Date | null;
   lastConfigAckVersion: bigint | null;
   lastConfigAckAt: Date | null;
@@ -66,6 +68,7 @@ export function serializeGameSummary(game: {
     environment: game.environment,
     status: game.status,
     unityVersion: game.unityVersion,
+    iconUrl: game.iconUrl,
     lastHeartbeatAt: game.lastHeartbeatAt?.toISOString() ?? null,
     lastConfigAckVersion: game.lastConfigAckVersion?.toString() ?? null,
     lastConfigAckAt: game.lastConfigAckAt?.toISOString() ?? null,
@@ -118,6 +121,7 @@ export class CoreGamesService {
           environment: input.environment,
           status: 'ACTIVE',
           unityVersion: input.unityVersion || null,
+          iconUrl: input.iconUrl || null,
           sdkClientKeyHash,
         },
       });
@@ -382,6 +386,7 @@ export class CoreGamesService {
           environment: input.environment,
           status: input.status,
           unityVersion: input.unityVersion,
+          ...(input.iconUrl !== undefined ? { iconUrl: input.iconUrl } : {}),
         },
         include: {
           publisherProfile: true,
@@ -457,6 +462,78 @@ export class CoreGamesService {
       ok: true,
       gameId: game.id,
       recordedAt: now.toISOString(),
+    };
+  }
+
+  async syncPlayStoreIcons(actor: GameActorContext, gameId?: string) {
+    const games = await this.prisma.game.findMany({
+      where: gameId ? { id: gameId } : undefined,
+      orderBy: { displayName: 'asc' },
+      include: {
+        playAppLink: { select: { packageName: true } },
+      },
+    });
+
+    const items: Array<{
+      gameId: string;
+      gameKey: string;
+      displayName: string;
+      packageName: string | null;
+      iconUrl: string | null;
+      updated: boolean;
+    }> = [];
+
+    let updatedCount = 0;
+    for (const g of games) {
+      const pkg = g.playAppLink?.packageName ?? g.packageName;
+      if (!pkg) {
+        items.push({
+          gameId: g.id,
+          gameKey: g.gameKey,
+          displayName: g.displayName,
+          packageName: null,
+          iconUrl: g.iconUrl,
+          updated: false,
+        });
+        continue;
+      }
+
+      const resolved = await fetchGooglePlayStoreIconUrl(pkg);
+      const changed = Boolean(resolved && resolved !== g.iconUrl);
+      if (resolved && changed) {
+        await this.prisma.game.update({
+          where: { id: g.id },
+          data: { iconUrl: resolved },
+        });
+        updatedCount++;
+      }
+
+      items.push({
+        gameId: g.id,
+        gameKey: g.gameKey,
+        displayName: g.displayName,
+        packageName: pkg,
+        iconUrl: resolved ?? g.iconUrl,
+        updated: changed,
+      });
+    }
+
+    await recordAuditEvent(this.prisma, {
+      actorUserId: actor.userId,
+      actorEmail: actor.email,
+      action: 'PUBLISHER_GAME_ICONS_SYNCED',
+      resourceType: 'Game',
+      gameId: gameId ?? null,
+      ipAddress: actor.ipAddress,
+      userAgent: actor.userAgent,
+      status: 'SUCCESS',
+      metadata: { checked: games.length, updated: updatedCount },
+    });
+
+    return {
+      checked: games.length,
+      updated: updatedCount,
+      items,
     };
   }
 }

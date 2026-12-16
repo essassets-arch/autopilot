@@ -41,6 +41,15 @@ const EnvSchema = z.object({
     .string()
     .optional()
     .default('http://127.0.0.1:4100/api/v1/publisher/google-auth/callback'),
+  ENABLE_BACKGROUND_SCHEDULER: z
+    .preprocess(
+      (val) => (val === 'false' || val === false ? false : val === 'true' || val === true ? true : val),
+      z.boolean(),
+    )
+    .default(true),
+  SCHEDULER_PROVIDER_SYNC_INTERVAL_MINUTES: z.coerce.number().int().min(1).max(10080).default(360),
+  SCHEDULER_ALERTS_INTERVAL_MINUTES: z.coerce.number().int().min(1).max(1440).default(5),
+  SCHEDULER_REPORTS_INTERVAL_MINUTES: z.coerce.number().int().min(1).max(1440).default(15),
 });
 
 export type AppEnv = z.infer<typeof EnvSchema>;

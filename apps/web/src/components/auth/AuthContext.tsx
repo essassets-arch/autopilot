@@ -18,6 +18,7 @@ export interface AuthSessionState {
     id: string;
     email: string;
     name: string;
+    mfaEnabled?: boolean;
   };
   roles: string[];
   permissions: PermissionKey[];

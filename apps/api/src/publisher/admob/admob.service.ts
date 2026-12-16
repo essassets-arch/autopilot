@@ -1,11 +1,14 @@
-import type {
-  CreateAdMobAdUnitInput,
-  CreateAdMobAppInput,
-  CreateAdUnitMappingInput,
-  CreateMediationGroupInput,
-  MapAdUnitPlacementInput,
+import {
+  resolveEffectiveAdPolicy,
+  type AdIntensityPreset,
+  type CreatableAdFormat,
+  type CreateAdMobAdUnitInput,
+  type CreateAdMobAppInput,
+  type CreateAdUnitMappingInput,
+  type CreateMediationGroupInput,
+  type MapAdUnitPlacementInput,
 } from '@ess/shared';
-import type { Prisma, PrismaClient } from '../../generated/prisma/client.js';
+import type { AdFormat, Prisma, PrismaClient } from '../../generated/prisma/client.js';
 import { recordAuditEvent } from '../../core/audit/audit.service.js';
 import {
   canonicalJsonStringify,
@@ -13,10 +16,22 @@ import {
   sha256Hex,
 } from '../../core/secrets/crypto.service.js';
 import type { GoogleOAuthService } from '../google-auth/google-oauth.service.js';
+import { addUtcDays, formatMicrosToDecimal, utcTodayBounds } from '../analytics/reporting-math.js';
+import {
+  buildPlacementPayloadMap,
+  isGameplayBannerPlacement,
+} from '../shared/placement-payload.js';
 import { AdMobApiClient, AdMobApiError } from './admob-api.client.js';
 
 export interface PublisherActor {
   userId: string;
+  email: string;
+  ipAddress?: string;
+  userAgent?: string;
+}
+
+export interface SystemSyncActor {
+  userId?: string | null;
   email: string;
   ipAddress?: string;
   userAgent?: string;
@@ -82,7 +97,7 @@ export class AdMobService {
     };
   }
 
-  async syncConnection(connectionId: string, actor: PublisherActor) {
+  async syncConnection(connectionId: string, actor: PublisherActor | SystemSyncActor) {
     const syncRun = await this.prisma.syncJobRun.create({
       data: {
         jobType: 'ADMOB_FULL_INVENTORY_SYNC',
@@ -113,6 +128,18 @@ export class AdMobService {
       );
 
       for (const acc of googleAccounts) {
+        const existingAcc = await this.prisma.adMobAccount.findUnique({
+          where: { publisherId: acc.publisherId },
+          select: { writeAccessStatus: true },
+        });
+        const nextWriteAccessStatus = !hasMonetizationScope
+          ? 'LIMITED_403'
+          : existingAcc?.writeAccessStatus === 'AUTHORIZED'
+            ? 'AUTHORIZED'
+            : existingAcc?.writeAccessStatus === 'LIMITED_403'
+              ? 'LIMITED_403'
+              : 'UNKNOWN';
+
         const storedAcc = await this.prisma.adMobAccount.upsert({
           where: { publisherId: acc.publisherId },
           update: {
@@ -121,6 +148,7 @@ export class AdMobService {
             currencyCode: acc.currencyCode,
             reportingTimeZone: acc.reportingTimeZone,
             accountStatus: 'ACTIVE',
+            writeAccessStatus: nextWriteAccessStatus,
             lastSyncedAt: new Date(),
           },
           create: {
@@ -130,7 +158,7 @@ export class AdMobService {
             currencyCode: acc.currencyCode,
             reportingTimeZone: acc.reportingTimeZone,
             accountStatus: 'ACTIVE',
-            writeAccessStatus: hasMonetizationScope ? 'UNKNOWN' : 'LIMITED_403',
+            writeAccessStatus: nextWriteAccessStatus,
             lastSyncedAt: new Date(),
           },
         });
@@ -560,7 +588,12 @@ export class AdMobService {
     return updated;
   }
 
-  async listAdUnits(filters?: { gameId?: string; adMobAppId?: string; search?: string }) {
+  async listAdUnits(filters?: {
+    gameId?: string;
+    adMobAppId?: string;
+    search?: string;
+    statusFilter?: 'ALL' | 'UNMAPPED' | 'ZERO_IMPRESSIONS' | 'ACTIVE_DELIVERY' | 'UNUSED' | 'MAPPED';
+  }) {
     const where: Prisma.AdMobAdUnitWhereInput = {};
     if (filters?.adMobAppId) {
       where.adMobAppId = filters.adMobAppId;
@@ -575,38 +608,183 @@ export class AdMobService {
       ];
     }
 
-    const units = await this.prisma.adMobAdUnit.findMany({
-      where,
-      orderBy: [{ createdAt: 'desc' }],
-      include: {
-        adMobAccount: {
-          select: {
-            id: true,
-            publisherId: true,
-            currencyCode: true,
-            connection: { select: { googleAccountEmail: true } },
-          },
-        },
-        adMobApp: {
-          select: {
-            id: true,
-            googleAppId: true,
-            displayName: true,
-            platform: true,
-            game: { select: { id: true, gameKey: true, displayName: true } },
-          },
-        },
-        placementMappings: {
-          include: {
-            placement: true,
-          },
-        },
-      },
-    });
+    const { start: todayDate } = utcTodayBounds();
+    const start30Date = addUtcDays(todayDate, -29);
 
-    return {
-      items: units.map((u) => ({
+    const [units, allConfigs, appliedAcks, metrics30Raw, accounts] = await Promise.all([
+      this.prisma.adMobAdUnit.findMany({
+        where,
+        orderBy: [{ createdAt: 'desc' }],
+        include: {
+          adMobAccount: {
+            select: {
+              id: true,
+              publisherId: true,
+              currencyCode: true,
+              writeAccessStatus: true,
+              connection: { select: { googleAccountEmail: true } },
+            },
+          },
+          adMobApp: {
+            select: {
+              id: true,
+              googleAppId: true,
+              displayName: true,
+              platform: true,
+              game: { select: { id: true, gameKey: true, displayName: true } },
+            },
+          },
+          createdByUser: { select: { email: true } },
+          placementMappings: {
+            where: { active: true },
+            include: {
+              placement: {
+                include: {
+                  game: { select: { id: true, gameKey: true, displayName: true } },
+                },
+              },
+            },
+          },
+        },
+      }),
+      this.prisma.remoteConfigVersion.findMany({
+        orderBy: [{ versionNumber: 'desc' }],
+        select: {
+          id: true,
+          gameId: true,
+          versionNumber: true,
+          status: true,
+          publishedAt: true,
+          createdAt: true,
+          payloadJson: true,
+        },
+      }),
+      this.prisma.deviceConfigAck.findMany({
+        where: { status: 'APPLIED' },
+        orderBy: [{ configVersion: 'desc' }],
+        select: { gameId: true, configVersion: true, acknowledgedAt: true, platform: true },
+      }),
+      this.prisma.adMobDailyMetric.groupBy({
+        by: ['adMobAdUnitId', 'currencyCode'],
+        where: {
+          reportType: 'NETWORK',
+          adMobAdUnitId: { not: null },
+          reportDate: { gte: start30Date, lte: todayDate },
+        },
+        _sum: {
+          estimatedEarningsMicros: true,
+          impressions: true,
+          adRequests: true,
+          matchedRequests: true,
+          clicks: true,
+        },
+      }),
+      this.prisma.adMobAccount.findMany({
+        select: { writeAccessStatus: true },
+        take: 1,
+      }),
+    ]);
+
+    const unitMetricsMap = new Map<
+      string,
+      {
+        impressions: bigint;
+        adRequests: bigint;
+        matchedRequests: bigint;
+        clicks: bigint;
+        estimatedEarningsMicros: bigint;
+        currencyCode: string;
+      }
+    >();
+    for (const m of metrics30Raw) {
+      if (!m.adMobAdUnitId) continue;
+      const existing = unitMetricsMap.get(m.adMobAdUnitId);
+      const imp = m._sum.impressions ?? 0n;
+      const req = m._sum.adRequests ?? 0n;
+      const matched = m._sum.matchedRequests ?? 0n;
+      const clk = m._sum.clicks ?? 0n;
+      const earn = m._sum.estimatedEarningsMicros ?? 0n;
+      if (!existing) {
+        unitMetricsMap.set(m.adMobAdUnitId, {
+          impressions: imp,
+          adRequests: req,
+          matchedRequests: matched,
+          clicks: clk,
+          estimatedEarningsMicros: earn,
+          currencyCode: m.currencyCode,
+        });
+      } else {
+        existing.impressions += imp;
+        existing.adRequests += req;
+        existing.matchedRequests += matched;
+        existing.clicks += clk;
+        if (existing.currencyCode === m.currencyCode) {
+          existing.estimatedEarningsMicros += earn;
+        }
+      }
+    }
+
+    const latestConfigByGame = new Map<string, (typeof allConfigs)[number]>();
+    const latestPublishedByGame = new Map<string, (typeof allConfigs)[number]>();
+    for (const cfg of allConfigs) {
+      if (!latestConfigByGame.has(cfg.gameId)) {
+        latestConfigByGame.set(cfg.gameId, cfg);
+      }
+      if (cfg.status === 'PUBLISHED' && !latestPublishedByGame.has(cfg.gameId)) {
+        latestPublishedByGame.set(cfg.gameId, cfg);
+      }
+    }
+
+    const latestAckByGame = new Map<string, (typeof appliedAcks)[number]>();
+    for (const ack of appliedAcks) {
+      if (!latestAckByGame.has(ack.gameId)) {
+        latestAckByGame.set(ack.gameId, ack);
+      }
+    }
+
+    const serializedItems = units.map((u) => {
+      const mappedGame =
+        u.placementMappings[0]?.placement.game ?? u.adMobApp.game ?? null;
+      const latestCfg = mappedGame ? latestConfigByGame.get(mappedGame.id) ?? null : null;
+      const latestPub = mappedGame ? latestPublishedByGame.get(mappedGame.id) ?? null : null;
+      const latestAck = mappedGame ? latestAckByGame.get(mappedGame.id) ?? null : null;
+      const isMapped = u.placementMappings.length > 0;
+      const runtimeVerified = Boolean(
+        latestPub && latestAck && latestAck.configVersion >= latestPub.versionNumber,
+      );
+      const m30 = unitMetricsMap.get(u.id);
+      const impressions30d = m30?.impressions ?? 0n;
+
+      return {
         ...u,
+        createdByEmail: u.createdByUser?.email ?? null,
+        mappingStatus: isMapped ? ('MAPPED' as const) : ('NOT_MAPPED' as const),
+        isMappedToGame: Boolean(u.adMobApp.game || isMapped),
+        isZeroImpressions30d: impressions30d === 0n,
+        metrics30d: {
+          hasData: Boolean(m30),
+          impressions: impressions30d.toString(),
+          adRequests: (m30?.adRequests ?? 0n).toString(),
+          matchedRequests: (m30?.matchedRequests ?? 0n).toString(),
+          clicks: (m30?.clicks ?? 0n).toString(),
+          estimatedEarnings: m30 ? formatMicrosToDecimal(m30.estimatedEarningsMicros) : null,
+          currencyCode: m30?.currencyCode ?? u.adMobAccount.currencyCode,
+        },
+        configStatus: latestCfg?.status ?? 'NOT_CONFIGURED',
+        latestGameConfig: latestCfg
+          ? {
+              id: latestCfg.id,
+              versionNumber: latestCfg.versionNumber.toString(),
+              status: latestCfg.status,
+              publishedAt: latestCfg.publishedAt?.toISOString() ?? null,
+              createdAt: latestCfg.createdAt.toISOString(),
+              payloadJson: latestCfg.payloadJson,
+            }
+          : null,
+        latestPublishedConfigId: latestPub?.id ?? null,
+        runtimeVerification: runtimeVerified ? ('VERIFIED' as const) : ('NOT_VERIFIED' as const),
+        lastAckVersion: latestAck?.configVersion.toString() ?? null,
+        lastAckAt: latestAck?.acknowledgedAt.toISOString() ?? null,
         lastSyncedAt: u.lastSyncedAt?.toISOString() ?? null,
         createdAt: u.createdAt.toISOString(),
         updatedAt: u.updatedAt.toISOString(),
@@ -617,8 +795,153 @@ export class AdMobService {
           reason:
             'Google AdMob API exposes accounts.adUnits.list and accounts.adUnits.create only; edit/rename/delete are not available via Google API.',
         },
-      })),
+      };
+    });
+
+    const summary = {
+      totalUnits: serializedItems.length,
+      unmappedUnits: serializedItems.filter((i) => i.mappingStatus === 'NOT_MAPPED').length,
+      unlinkedGameUnits: serializedItems.filter((i) => !i.isMappedToGame).length,
+      zeroImpressionUnits: serializedItems.filter((i) => i.isZeroImpressions30d).length,
+      activeDeliveryUnits: serializedItems.filter((i) => !i.isZeroImpressions30d).length,
+      writeAccessStatus: accounts[0]?.writeAccessStatus ?? 'UNKNOWN',
     };
+
+    const filteredByStatus = serializedItems.filter((item) => {
+      switch (filters?.statusFilter) {
+        case 'UNMAPPED':
+          return item.mappingStatus === 'NOT_MAPPED';
+        case 'MAPPED':
+          return item.mappingStatus === 'MAPPED';
+        case 'ZERO_IMPRESSIONS':
+          return item.isZeroImpressions30d;
+        case 'ACTIVE_DELIVERY':
+          return !item.isZeroImpressions30d;
+        case 'UNUSED':
+          return item.mappingStatus === 'NOT_MAPPED' || item.isZeroImpressions30d;
+        case 'ALL':
+        default:
+          return true;
+      }
+    });
+
+    return {
+      summary,
+      items: filteredByStatus,
+    };
+  }
+
+  async getAdUnitById(adUnitId: string) {
+    const { items } = await this.listAdUnits();
+    return items.find((u) => u.id === adUnitId) ?? null;
+  }
+
+  private async stageDraftConfigTx(
+    tx: Prisma.TransactionClient,
+    params: { gameId: string; actorUserId: string; notes: string },
+  ) {
+    const [globalPolicy, game] = await Promise.all([
+      tx.globalAdPolicy.findUnique({ where: { singletonKey: 'GLOBAL' } }),
+      tx.game.findUnique({
+        where: { id: params.gameId },
+        include: {
+          adPolicy: true,
+          adPlacements: {
+            orderBy: { placementKey: 'asc' },
+            include: {
+              mappings: {
+                where: { active: true },
+                include: {
+                  adMobAdUnit: {
+                    include: { adMobApp: { select: { platform: true } } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      }),
+    ]);
+    if (!game) return null;
+
+    const effective = resolveEffectiveAdPolicy(
+      {
+        adsEnabled: globalPolicy?.adsEnabled ?? true,
+        killSwitchActive: globalPolicy?.killSwitchActive ?? false,
+        enabledFormats: (globalPolicy?.enabledFormats ?? ['BANNER', 'INTERSTITIAL', 'REWARDED']) as CreatableAdFormat[],
+        killedFormats: (globalPolicy?.killedFormats ?? []) as CreatableAdFormat[],
+        maxAdsPerSession: globalPolicy?.maxAdsPerSession ?? 6,
+        minCooldownSeconds: globalPolicy?.minCooldownSeconds ?? 60,
+        minGameplayIntervalRounds: globalPolicy?.minGameplayIntervalRounds ?? 2,
+        blockedCountries: globalPolicy?.blockedCountries ?? [],
+        requireUmpConsent: globalPolicy?.requireUmpConsent ?? true,
+        childDirectedDefault: globalPolicy?.childDirectedDefault ?? false,
+        excludePremiumUsers: globalPolicy?.excludePremiumUsers ?? true,
+      },
+      {
+        adsEnabled: game.adPolicy?.adsEnabled ?? false,
+        killSwitchActive: game.adPolicy?.killSwitchActive ?? false,
+        intensityPreset: (game.adPolicy?.intensityPreset ?? 'MEDIUM') as AdIntensityPreset,
+        enabledFormats: (game.adPolicy?.enabledFormats ?? ['BANNER', 'INTERSTITIAL', 'REWARDED']) as CreatableAdFormat[],
+        killedFormats: (game.adPolicy?.killedFormats ?? []) as CreatableAdFormat[],
+        interstitialIntervalRounds: game.adPolicy?.interstitialIntervalRounds ?? 3,
+        cooldownSeconds: game.adPolicy?.cooldownSeconds ?? 120,
+        sessionCap: game.adPolicy?.sessionCap ?? 5,
+        blockedCountries: game.adPolicy?.blockedCountries ?? [],
+        allowedCountries: game.adPolicy?.allowedCountries ?? [],
+        excludePremiumUsers: game.adPolicy?.excludePremiumUsers ?? true,
+        requireConsent: game.adPolicy?.requireConsent ?? true,
+        customRules: game.adPolicy?.customRules,
+      },
+    );
+
+    const placementsMap = buildPlacementPayloadMap(game.adPlacements, effective);
+
+    const draftPayload = {
+      schemaVersion: 1,
+      gameKey: game.gameKey,
+      gameId: game.id,
+      adsEnabled: effective.adsEnabled,
+      killSwitchActive:
+        Boolean(globalPolicy?.killSwitchActive) || Boolean(game.adPolicy?.killSwitchActive),
+      policy: {
+        intensityPreset: game.adPolicy?.intensityPreset ?? 'MEDIUM',
+        enabledFormats: effective.enabledFormats,
+        killedFormats: effective.killedFormats,
+        interstitialIntervalRounds: effective.interstitialIntervalRounds,
+        cooldownSeconds: effective.cooldownSeconds,
+        sessionCap: effective.sessionCap,
+        blockedCountries: effective.blockedCountries,
+        allowedCountries: effective.allowedCountries,
+        excludePremiumUsers: effective.excludePremiumUsers,
+        requireConsent: effective.requireConsent,
+        childDirectedDefault: effective.childDirectedDefault,
+        gameplayBannerLocked: true,
+        rewardedRules: effective.customRules,
+      },
+      placements: placementsMap,
+      ...(game.adPolicy?.liveOpsConfig ? { liveOps: game.adPolicy.liveOpsConfig } : {}),
+    };
+
+    const latestVersion = await tx.remoteConfigVersion.findFirst({
+      where: { gameId: game.id },
+      orderBy: { versionNumber: 'desc' },
+      select: { versionNumber: true },
+    });
+    const nextVersionNumber = (latestVersion?.versionNumber ?? 0n) + 1n;
+    const canonical = canonicalJsonStringify(draftPayload);
+
+    return tx.remoteConfigVersion.create({
+      data: {
+        gameId: game.id,
+        versionNumber: nextVersionNumber,
+        status: 'DRAFT',
+        payloadJson: JSON.parse(canonical) as Prisma.InputJsonValue,
+        payloadSha256: sha256Hex(canonical),
+        createdByUserId: params.actorUserId,
+        notes: params.notes,
+      },
+    });
   }
 
   async createRealAdUnit(input: CreateAdMobAdUnitInput, actor: PublisherActor) {
@@ -659,6 +982,18 @@ export class AdMobService {
     }
     if (!game) {
       return { ok: false as const, statusCode: 404, code: 'GAME_NOT_FOUND', message: 'ESS game not found.' };
+    }
+
+    const existingPlacementForKey = await this.prisma.adPlacement.findUnique({
+      where: { gameId_placementKey: { gameId: game.id, placementKey: input.placementKey } },
+    });
+    if (existingPlacementForKey && existingPlacementForKey.adFormat !== input.adFormat) {
+      return {
+        ok: false as const,
+        statusCode: 409,
+        code: 'FORMAT_MISMATCH',
+        message: `Placement '${input.placementKey}' on ${game.displayName} is already registered as ${existingPlacementForKey.adFormat} and cannot map ${input.adFormat}.`,
+      };
     }
 
     const duplicateName = await this.prisma.adMobAdUnit.findFirst({
@@ -738,17 +1073,21 @@ export class AdMobService {
             adTypes: googleUnit.adTypes ?? input.adTypes,
             rewardItem: googleUnit.rewardSettings?.unitType ?? input.rewardItem ?? null,
             rewardAmount: rewardAmountParsed,
+            description: input.description ?? null,
+            googleCreationStatus: 'SUCCESS',
+            createdByUserId: actor.userId,
             lastSyncedAt: new Date(),
           },
         });
 
+        const gameplayLocked = isGameplayBannerPlacement(input.placementKey, input.adFormat);
+
         const placement = await tx.adPlacement.upsert({
           where: { gameId_placementKey: { gameId: game.id, placementKey: input.placementKey } },
           update: {
-            adFormat: input.adFormat,
             displayName: input.displayName,
             description: input.description ?? null,
-            enabled: true,
+            enabled: gameplayLocked ? false : true,
           },
           create: {
             gameId: game.id,
@@ -756,8 +1095,17 @@ export class AdMobService {
             displayName: input.displayName,
             adFormat: input.adFormat,
             description: input.description ?? null,
-            enabled: true,
+            enabled: gameplayLocked ? false : true,
           },
+        });
+
+        // Demote previous primary mapping only for the same platform (ANDROID vs IOS), preserving cross-platform units
+        await tx.adPlacementMapping.updateMany({
+          where: {
+            placementId: placement.id,
+            adMobAdUnit: { adMobApp: { platform: app.platform } },
+          },
+          data: { isPrimary: false },
         });
 
         await tx.adPlacementMapping.upsert({
@@ -782,64 +1130,15 @@ export class AdMobService {
           },
         });
 
-        // Create remote configuration draft reflecting updated placements
-        const latestVersion = await tx.remoteConfigVersion.findFirst({
-          where: { gameId: game.id },
-          orderBy: { versionNumber: 'desc' },
-        });
-        const nextVersionNumber = (latestVersion?.versionNumber ?? 0n) + 1n;
-
-        const allPlacements = await tx.adPlacement.findMany({
-          where: { gameId: game.id },
-          include: {
-            mappings: {
-              where: { active: true },
-              include: { adMobAdUnit: true },
-            },
-          },
-        });
-
-        const placementMap: Record<string, unknown> = {};
-        for (const p of allPlacements) {
-          const primary = p.mappings.find((m) => m.isPrimary) ?? p.mappings[0];
-          placementMap[p.placementKey] = {
-            format: p.adFormat,
-            enabled: p.enabled,
-            adUnitId: primary?.adMobAdUnit.googleAdUnitId ?? null,
-            rewardItem: primary?.adMobAdUnit.rewardItem ?? null,
-            rewardAmount: primary?.adMobAdUnit.rewardAmount ?? null,
-          };
-        }
-
-        const draftPayload = {
-          schemaVersion: 1,
-          gameKey: game.gameKey,
+        const configDraft = await this.stageDraftConfigTx(tx, {
           gameId: game.id,
-          adsEnabled: game.adPolicy?.adsEnabled ?? false,
-          killSwitchActive: game.adPolicy?.killSwitchActive ?? false,
-          policy: {
-            intensityPreset: game.adPolicy?.intensityPreset ?? 'MEDIUM',
-            enabledFormats: game.adPolicy?.enabledFormats ?? ['BANNER', 'INTERSTITIAL', 'REWARDED'],
-            interstitialIntervalRounds: game.adPolicy?.interstitialIntervalRounds ?? 3,
-            cooldownSeconds: game.adPolicy?.cooldownSeconds ?? 120,
-            sessionCap: game.adPolicy?.sessionCap ?? 5,
-            excludePremiumUsers: game.adPolicy?.excludePremiumUsers ?? true,
-            requireConsent: game.adPolicy?.requireConsent ?? true,
-          },
-          placements: placementMap,
-        };
-
-        const configDraft = await tx.remoteConfigVersion.create({
-          data: {
-            gameId: game.id,
-            versionNumber: nextVersionNumber,
-            status: 'DRAFT',
-            payloadJson: draftPayload as Prisma.InputJsonValue,
-            payloadSha256: sha256Hex(canonicalJsonStringify(draftPayload)),
-            createdByUserId: actor.userId,
-            notes: `Auto-generated draft after creating AdMob unit ${googleUnit.adUnitId} (${input.placementKey}).`,
-          },
+          actorUserId: actor.userId,
+          notes: `Auto-generated draft after creating AdMob unit ${googleUnit.adUnitId} (${app.platform} · ${input.placementKey}).`,
         });
+
+        if (!configDraft) {
+          throw new Error('Failed to stage remote config draft');
+        }
 
         await recordAuditEvent(tx, {
           actorUserId: actor.userId,
@@ -867,22 +1166,28 @@ export class AdMobService {
             resourceName: adUnit.resourceName,
             googleAdUnitId: adUnit.googleAdUnitId,
             googleAppId: app.googleAppId,
+            platform: app.platform,
             displayName: adUnit.displayName,
             adFormat: adUnit.adFormat,
             adTypes: adUnit.adTypes,
             rewardItem: adUnit.rewardItem,
             rewardAmount: adUnit.rewardAmount,
+            googleCreationStatus: adUnit.googleCreationStatus,
+            createdByEmail: actor.email,
+            createdAt: adUnit.createdAt.toISOString(),
           },
           placement: {
             id: placement.id,
             placementKey: placement.placementKey,
             gameId: game.id,
             gameKey: game.gameKey,
+            gameDisplayName: game.displayName,
           },
           configDraft: {
             id: configDraft.id,
             versionNumber: configDraft.versionNumber.toString(),
             status: configDraft.status,
+            payloadJson: configDraft.payloadJson,
           },
           idempotencyKey,
         };
@@ -927,6 +1232,21 @@ export class AdMobService {
           guidance: err.guidance,
         };
       }
+      await recordAuditEvent(this.prisma, {
+        actorUserId: actor.userId,
+        actorEmail: actor.email,
+        action: 'ADMOB_AD_UNIT_CREATE_FAILED',
+        resourceType: 'AdMobAccount',
+        resourceId: account.id,
+        gameId: game.id,
+        ipAddress: actor.ipAddress,
+        userAgent: actor.userAgent,
+        status: 'FAILED',
+        metadata: {
+          googleStatus: err instanceof AdMobApiError ? err.googleStatus : 'UNKNOWN_ERROR',
+          message: err instanceof Error ? err.message : 'Google API failure',
+        },
+      });
       throw err;
     }
   }
@@ -937,7 +1257,10 @@ export class AdMobService {
     actor: PublisherActor,
   ) {
     const [adUnit, game] = await Promise.all([
-      this.prisma.adMobAdUnit.findUnique({ where: { id: adUnitId } }),
+      this.prisma.adMobAdUnit.findUnique({
+        where: { id: adUnitId },
+        include: { adMobApp: { select: { id: true, platform: true, gameId: true } } },
+      }),
       this.prisma.game.findUnique({ where: { id: input.gameId }, include: { adPolicy: true } }),
     ]);
 
@@ -945,23 +1268,50 @@ export class AdMobService {
       return null;
     }
 
+    const existingPlacement = await this.prisma.adPlacement.findUnique({
+      where: { gameId_placementKey: { gameId: game.id, placementKey: input.placementKey } },
+    });
+    if (existingPlacement && existingPlacement.adFormat !== adUnit.adFormat) {
+      const mismatchErr = new Error(
+        `Placement '${input.placementKey}' expects ${existingPlacement.adFormat} and cannot map ${adUnit.adFormat}.`,
+      );
+      mismatchErr.name = 'FORMAT_MISMATCH';
+      throw mismatchErr;
+    }
+
     const mapped = await this.prisma.$transaction(async (tx) => {
+      const gameplayLocked = isGameplayBannerPlacement(input.placementKey, adUnit.adFormat);
+
       const placement = await tx.adPlacement.upsert({
         where: { gameId_placementKey: { gameId: game.id, placementKey: input.placementKey } },
         update: {
-          adFormat: adUnit.adFormat,
-          displayName: input.placementDisplayName ?? adUnit.displayName,
-          description: input.description ?? null,
+          displayName: input.placementDisplayName ?? existingPlacement?.displayName ?? adUnit.displayName,
+          description: input.description ?? existingPlacement?.description ?? null,
+          ...(input.cooldownSeconds !== undefined ? { cooldownSeconds: input.cooldownSeconds } : {}),
+          ...(input.maxPerSession !== undefined ? { maxPerSession: input.maxPerSession } : {}),
+          ...(gameplayLocked ? { enabled: false } : {}),
         },
         create: {
           gameId: game.id,
           placementKey: input.placementKey,
           displayName: input.placementDisplayName ?? adUnit.displayName,
-          adFormat: adUnit.adFormat,
+          adFormat: adUnit.adFormat as AdFormat,
           description: input.description ?? null,
-          enabled: true,
+          cooldownSeconds: input.cooldownSeconds ?? null,
+          maxPerSession: input.maxPerSession ?? null,
+          enabled: gameplayLocked ? false : true,
         },
       });
+
+      if (input.isPrimary) {
+        await tx.adPlacementMapping.updateMany({
+          where: {
+            placementId: placement.id,
+            adMobAdUnit: { adMobApp: { platform: adUnit.adMobApp.platform } },
+          },
+          data: { isPrimary: false },
+        });
+      }
 
       const mapping = await tx.adPlacementMapping.upsert({
         where: {
@@ -976,6 +1326,27 @@ export class AdMobService {
         },
       });
 
+      await tx.publisherGameProfile.updateMany({
+        where: { gameId: game.id },
+        data: { adMobReady: true, integrationHealth: 'HEALTHY', lastSyncedAt: new Date() },
+      });
+
+      let configDraft: { id: string; versionNumber: string; status: string } | null = null;
+      if (input.createConfigDraft) {
+        const draft = await this.stageDraftConfigTx(tx, {
+          gameId: game.id,
+          actorUserId: actor.userId,
+          notes: `Auto-generated draft after mapping ${adUnit.googleAdUnitId} (${adUnit.adMobApp.platform} · ${placement.placementKey}).`,
+        });
+        if (draft) {
+          configDraft = {
+            id: draft.id,
+            versionNumber: draft.versionNumber.toString(),
+            status: draft.status,
+          };
+        }
+      }
+
       await recordAuditEvent(tx, {
         actorUserId: actor.userId,
         actorEmail: actor.email,
@@ -988,11 +1359,13 @@ export class AdMobService {
         status: 'SUCCESS',
         newState: {
           placementKey: placement.placementKey,
+          platform: adUnit.adMobApp.platform,
           googleAdUnitId: adUnit.googleAdUnitId,
+          configDraftVersion: configDraft?.versionNumber ?? null,
         },
       });
 
-      return { placement, mapping };
+      return { placement, mapping, configDraft };
     });
 
     return mapped;

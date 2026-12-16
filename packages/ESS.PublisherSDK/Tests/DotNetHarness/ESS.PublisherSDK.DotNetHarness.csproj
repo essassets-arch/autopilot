@@ -23,7 +23,10 @@
     <Compile Include="..\..\Runtime\Security\ConfigIntegrityVerifier.cs" Link="Runtime\Security\ConfigIntegrityVerifier.cs" />
     <Compile Include="..\..\Runtime\Privacy\ConsentAndPrivacyController.cs" Link="Runtime\Privacy\ConsentAndPrivacyController.cs" />
     <Compile Include="..\..\Runtime\Advertising\IAdMobAdapter.cs" Link="Runtime\Advertising\IAdMobAdapter.cs" />
+    <Compile Include="..\..\Runtime\Advertising\IUnityAdsAdapter.cs" Link="Runtime\Advertising\IUnityAdsAdapter.cs" />
+    <Compile Include="..\..\Runtime\Advertising\AdPolicyEvaluationHelper.cs" Link="Runtime\Advertising\AdPolicyEvaluationHelper.cs" />
     <Compile Include="..\..\Runtime\Advertising\AdLifecycleController.cs" Link="Runtime\Advertising\AdLifecycleController.cs" />
+    <Compile Include="..\..\Runtime\Advertising\UnityAdsLifecycleController.cs" Link="Runtime\Advertising\UnityAdsLifecycleController.cs" />
     <Compile Include="..\..\Runtime\Advertising\RewardVerifierClient.cs" Link="Runtime\Advertising\RewardVerifierClient.cs" />
     <Compile Include="..\..\Runtime\Diagnostics\DiagnosticsClient.cs" Link="Runtime\Diagnostics\DiagnosticsClient.cs" />
     <Compile Include="..\..\Runtime\Core\IEssHttpTransport.cs" Link="Runtime\Core\IEssHttpTransport.cs" />

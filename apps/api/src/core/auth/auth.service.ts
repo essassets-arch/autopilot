@@ -11,6 +11,7 @@ export interface AuthenticatedPrincipal {
   userId: string;
   email: string;
   name: string;
+  mfaEnabled: boolean;
   roles: string[];
   permissions: PermissionKey[];
 }
@@ -46,30 +47,25 @@ export class AuthService {
     private readonly env: AppEnv,
   ) {}
 
-  async loginWithPassword(params: {
+  async verifyPasswordStep(params: {
     email: string;
     password: string;
     ipAddress?: string;
     userAgent?: string;
   }): Promise<
-    | { ok: true; sessionToken: string; csrfToken: string; expiresAt: Date; principal: AuthenticatedPrincipal }
+    | { ok: true; userId: string; email: string; name: string; mfaEnabled: boolean }
     | { ok: false; reason: 'INVALID_CREDENTIALS' | 'ACCOUNT_DISABLED' }
   > {
     const normalizedEmail = params.email.trim().toLowerCase();
     const user = await this.prisma.user.findUnique({
       where: { email: normalizedEmail },
-      include: {
-        userRoles: {
-          include: {
-            role: {
-              include: {
-                rolePermissions: {
-                  include: { permission: true },
-                },
-              },
-            },
-          },
-        },
+      select: {
+        id: true,
+        email: true,
+        name: true,
+        passwordHash: true,
+        status: true,
+        mfaEnabled: true,
       },
     });
 
@@ -115,6 +111,41 @@ export class AuthService {
       return { ok: false, reason: 'INVALID_CREDENTIALS' };
     }
 
+    return {
+      ok: true,
+      userId: user.id,
+      email: user.email,
+      name: user.name,
+      mfaEnabled: user.mfaEnabled,
+    };
+  }
+
+  async issueSessionForUserId(
+    userId: string,
+    meta: { ipAddress?: string; userAgent?: string; mfaVerified?: boolean },
+  ): Promise<{
+    sessionToken: string;
+    csrfToken: string;
+    expiresAt: Date;
+    principal: AuthenticatedPrincipal;
+  }> {
+    const user = await this.prisma.user.findUniqueOrThrow({
+      where: { id: userId },
+      include: {
+        userRoles: {
+          include: {
+            role: {
+              include: {
+                rolePermissions: {
+                  include: { permission: true },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
     const rawSessionToken = randomTokenHex(32);
     const rawCsrfToken = randomTokenHex(32);
     const expiresAt = new Date(Date.now() + this.env.SESSION_TTL_HOURS * 60 * 60 * 1000);
@@ -124,8 +155,8 @@ export class AuthService {
         userId: user.id,
         tokenHash: sha256Hex(`${rawSessionToken}:${this.env.SESSION_SECRET}`),
         csrfTokenHash: sha256Hex(rawCsrfToken),
-        ipAddress: params.ipAddress ?? null,
-        userAgent: params.userAgent?.slice(0, 512) ?? null,
+        ipAddress: meta.ipAddress ?? null,
+        userAgent: meta.userAgent?.slice(0, 512) ?? null,
         expiresAt,
       },
     });
@@ -149,13 +180,13 @@ export class AuthService {
       action: 'AUTH_LOGIN_SUCCESS',
       resourceType: 'UserSession',
       resourceId: session.id,
-      ipAddress: params.ipAddress,
-      userAgent: params.userAgent,
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
       status: 'SUCCESS',
+      metadata: meta.mfaVerified ? { mfaVerified: true } : undefined,
     });
 
     return {
-      ok: true,
       sessionToken: rawSessionToken,
       csrfToken: rawCsrfToken,
       expiresAt,
@@ -164,9 +195,33 @@ export class AuthService {
         userId: user.id,
         email: user.email,
         name: user.name,
+        mfaEnabled: user.mfaEnabled,
         roles,
         permissions: Array.from(permissionSet),
       },
+    };
+  }
+
+  async loginWithPassword(params: {
+    email: string;
+    password: string;
+    ipAddress?: string;
+    userAgent?: string;
+  }): Promise<
+    | { ok: true; sessionToken: string; csrfToken: string; expiresAt: Date; principal: AuthenticatedPrincipal }
+    | { ok: false; reason: 'INVALID_CREDENTIALS' | 'ACCOUNT_DISABLED' }
+  > {
+    const step = await this.verifyPasswordStep(params);
+    if (!step.ok) {
+      return step;
+    }
+    const issued = await this.issueSessionForUserId(step.userId, {
+      ipAddress: params.ipAddress,
+      userAgent: params.userAgent,
+    });
+    return {
+      ok: true,
+      ...issued,
     };
   }
 
@@ -213,6 +268,7 @@ export class AuthService {
       userId: session.user.id,
       email: session.user.email,
       name: session.user.name,
+      mfaEnabled: session.user.mfaEnabled,
       roles,
       permissions: Array.from(permissionSet),
     };

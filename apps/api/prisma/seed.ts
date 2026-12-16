@@ -86,6 +86,108 @@ async function main() {
     },
   });
 
+  const defaultAlertRules = [
+    {
+      ruleKey: 'sys_admob_disconnected',
+      name: 'Google AdMob Connection Disconnected',
+      description: 'Triggers when a connected Google AdMob OAuth account becomes EXPIRED, REVOKED, or ERROR.',
+      metricType: 'ADMOB_DISCONNECTED' as const,
+      severity: 'CRITICAL' as const,
+      thresholdNumeric: 1,
+      lookbackHours: 24,
+      cooldownMinutes: 120,
+    },
+    {
+      ruleKey: 'sys_unity_sync_error',
+      name: 'Unity Ads Sync Failure',
+      description: 'Triggers when the latest Unity Ads Monetization v2 sync run fails or reports a connection error.',
+      metricType: 'UNITY_ADS_SYNC_ERROR' as const,
+      severity: 'HIGH' as const,
+      thresholdNumeric: 1,
+      lookbackHours: 24,
+      cooldownMinutes: 180,
+    },
+    {
+      ruleKey: 'sys_play_sync_error',
+      name: 'Google Play Sync Error',
+      description: 'Triggers when Google Play package sync jobs fail or end in PARTIAL reporting status.',
+      metricType: 'PLAY_SYNC_ERROR' as const,
+      severity: 'HIGH' as const,
+      thresholdNumeric: 1,
+      lookbackHours: 24,
+      cooldownMinutes: 180,
+    },
+    {
+      ruleKey: 'sys_sync_delayed_36h',
+      name: 'Provider Revenue Sync Delayed (>36h)',
+      description: 'Triggers when a connected ad network has no successful sync within 36 hours.',
+      metricType: 'SYNC_DELAYED_HOURS' as const,
+      severity: 'MEDIUM' as const,
+      thresholdNumeric: 36,
+      lookbackHours: 72,
+      cooldownMinutes: 360,
+    },
+    {
+      ruleKey: 'sys_config_ack_rejections',
+      name: 'Unity SDK Remote Config Rejection',
+      description: 'Triggers when runtime Unity builds report REJECTED_SIGNATURE or REJECTED_SCHEMA ACKs.',
+      metricType: 'CONFIG_ACK_REJECTION_COUNT' as const,
+      severity: 'HIGH' as const,
+      thresholdNumeric: 1,
+      lookbackHours: 24,
+      cooldownMinutes: 60,
+    },
+    {
+      ruleKey: 'sys_vitals_crash_spike',
+      name: 'Android Vitals Crash Rate >= 1.5%',
+      description: 'Triggers when Google Play Android Vitals crash rate reaches or exceeds 15,000 PPM (1.5%).',
+      metricType: 'CRASH_RATE_PPM' as const,
+      severity: 'CRITICAL' as const,
+      thresholdNumeric: 15000,
+      lookbackHours: 168,
+      cooldownMinutes: 360,
+    },
+    {
+      ruleKey: 'sys_vitals_anr_spike',
+      name: 'Android Vitals ANR Rate >= 0.5%',
+      description: 'Triggers when Google Play Android Vitals ANR rate reaches or exceeds 5,000 PPM (0.5%).',
+      metricType: 'ANR_RATE_PPM' as const,
+      severity: 'HIGH' as const,
+      thresholdNumeric: 5000,
+      lookbackHours: 168,
+      cooldownMinutes: 360,
+    },
+    {
+      ruleKey: 'sys_revenue_drop_50pct',
+      name: 'Portfolio Ad Revenue Drop >= 50%',
+      description: 'Triggers when latest full-day portfolio revenue drops 50%+ vs trailing 7-day daily average.',
+      metricType: 'REVENUE_DROP_PCT' as const,
+      severity: 'HIGH' as const,
+      thresholdNumeric: 50,
+      lookbackHours: 192,
+      cooldownMinutes: 720,
+    },
+  ];
+
+  for (const rule of defaultAlertRules) {
+    await prisma.alertRule.upsert({
+      where: { ruleKey: rule.ruleKey },
+      update: {},
+      create: {
+        ruleKey: rule.ruleKey,
+        name: rule.name,
+        description: rule.description,
+        metricType: rule.metricType,
+        severity: rule.severity,
+        thresholdNumeric: rule.thresholdNumeric,
+        lookbackHours: rule.lookbackHours,
+        cooldownMinutes: rule.cooldownMinutes,
+        isEnabled: true,
+        isSystem: true,
+      },
+    });
+  }
+
   if (superAdminRoleId) {
     const existingSuperAdmins = await prisma.userRole.count({
       where: { roleId: superAdminRoleId },
@@ -131,6 +233,16 @@ async function main() {
       }
     }
   }
+
+  await prisma.governancePolicy.upsert({
+    where: { singletonKey: 'GOVERNANCE' },
+    update: {},
+    create: {
+      singletonKey: 'GOVERNANCE',
+      dualOperatorMode: 'AUTO_WHEN_MULTI_ADMIN',
+      requireAdminMfa: false,
+    },
+  });
 
   console.log('Seed completed cleanly.');
 }

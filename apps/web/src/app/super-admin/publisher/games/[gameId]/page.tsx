@@ -169,7 +169,12 @@ function GameDetailsContent() {
           {/* Header Card */}
           <div className="ess-card flex flex-wrap items-center justify-between gap-4 p-6">
             <div className="flex items-center gap-4">
-              <GameTile gameKey={detail.gameKey} displayName={detail.displayName} size="hero" />
+              <GameTile
+                gameKey={detail.gameKey}
+                displayName={detail.displayName}
+                iconUrl={detail.iconUrl}
+                size="hero"
+              />
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2.5">
                   <h1 className="m-0 text-2xl font-extrabold text-[var(--ink)]">
@@ -262,15 +267,36 @@ function GameDetailsContent() {
               </div>
 
               <div className="ess-card p-6">
-                <h2 className="m-0 text-sm font-bold uppercase tracking-wider text-[var(--muted)]">
-                  Integration Status
-                </h2>
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="m-0 text-sm font-bold uppercase tracking-wider text-[var(--muted)]">
+                    Integration Status &amp; Readiness
+                  </h2>
+                  {(detail as { monetizationSnapshot?: { readinessChecklist?: { completedCount: number; totalCount: number } } }).monetizationSnapshot?.readinessChecklist && (
+                    <span className="mono text-xs font-bold text-[var(--blue)]">
+                      {(detail as { monetizationSnapshot?: { readinessChecklist?: { completedCount: number; totalCount: number } } }).monetizationSnapshot?.readinessChecklist?.completedCount}/
+                      {(detail as { monetizationSnapshot?: { readinessChecklist?: { completedCount: number; totalCount: number } } }).monetizationSnapshot?.readinessChecklist?.totalCount} ready
+                    </span>
+                  )}
+                </div>
                 <div className="mt-4 space-y-2.5 text-sm">
                   <div className="flex items-center justify-between rounded-2xl bg-[var(--soft)] px-4 py-2.5">
                     <span>Google AdMob</span>
                     <StatusBadge
                       status={detail.publisherProfile?.adMobReady ? 'CONNECTED' : 'NOT_CONFIGURED'}
                     />
+                  </div>
+                  <div className="flex items-center justify-between rounded-2xl bg-[var(--soft)] px-4 py-2.5">
+                    <span>Unity Ads</span>
+                    {((detail as { unityAdsApps?: Array<unknown> }).unityAdsApps?.length ?? 0) > 0 ? (
+                      <StatusBadge status="CONNECTED" label="Linked" />
+                    ) : (
+                      <Link
+                        href="/super-admin/publisher/unity-ads?tab=apps"
+                        className="text-xs font-bold text-[var(--blue)] hover:underline"
+                      >
+                        Fix Integration →
+                      </Link>
+                    )}
                   </div>
                   <div className="flex items-center justify-between rounded-2xl bg-[var(--soft)] px-4 py-2.5">
                     <span>Google Play</span>
@@ -280,11 +306,16 @@ function GameDetailsContent() {
                   </div>
                   <div className="flex items-center justify-between rounded-2xl bg-[var(--soft)] px-4 py-2.5">
                     <span>GA4 Audience</span>
-                    <StatusBadge
-                      status={
-                        detail.publisherProfile?.analyticsReady ? 'CONNECTED' : 'NOT_CONFIGURED'
-                      }
-                    />
+                    {detail.publisherProfile?.analyticsReady ? (
+                      <StatusBadge status="CONNECTED" />
+                    ) : (
+                      <Link
+                        href={`/super-admin/publisher/analytics?tab=audience&gameId=${detail.id}`}
+                        className="text-xs font-bold text-[var(--blue)] hover:underline"
+                      >
+                        Link GA4 →
+                      </Link>
+                    )}
                   </div>
                 </div>
               </div>

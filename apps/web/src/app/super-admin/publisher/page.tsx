@@ -1,5 +1,8 @@
 'use client';
 
+import { BusinessDashboardPanels } from '@/components/overview/BusinessDashboardPanels';
+import type { ConsolidatedOverviewResponseDto } from '@/lib/publisher-types';
+
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Gamepad2, ShieldAlert } from 'lucide-react';
@@ -61,13 +64,14 @@ export default function PublisherDashboardPage() {
   const connectedProvidersCount = data
     ? [
         data.revenueReadiness.adMobConnected,
+        Boolean(data.revenueReadiness.unityAdsConnected),
         data.revenueReadiness.playConnected,
         data.revenueReadiness.ga4Connected,
       ].filter(Boolean).length
     : 0;
 
   const ringCircumference = 214;
-  const ringFilled = Math.round((connectedProvidersCount / 3) * ringCircumference);
+  const ringFilled = Math.round((connectedProvidersCount / 4) * ringCircumference);
 
   return (
     <div className="flex flex-col gap-4">
@@ -116,6 +120,7 @@ export default function PublisherDashboardPage() {
                     key={game.id}
                     gameKey={game.gameKey}
                     displayName={game.displayName}
+                    iconUrl={game.iconUrl}
                     size="hero"
                     overlap
                   />
@@ -175,26 +180,75 @@ export default function PublisherDashboardPage() {
 
             <div className="ess-kpi">
               <div className="text-[13px] font-medium text-[var(--muted)]">
-                Today’s estimated AdMob revenue
+                Today’s estimated revenue
               </div>
-              <div className="disp my-2.5 text-[22px] font-extrabold leading-none text-[var(--muted)]">
-                {data.revenueReadiness.todayEstimatedRevenue ?? 'Unavailable'}
+              <div className="disp my-2.5 text-[22px] font-extrabold leading-none text-[var(--ink)]">
+                {(data as ConsolidatedOverviewResponseDto).businessOverview?.reconciledRevenue
+                  .todayCombinedUsd
+                  ? `USD ${(data as ConsolidatedOverviewResponseDto).businessOverview?.reconciledRevenue.todayCombinedUsd}`
+                  : data.revenueReadiness.todayEstimatedRevenue ?? 'Unavailable'}
               </div>
               <div className="text-[13px] text-[var(--muted)]">
-                {data.revenueReadiness.adMobConnected
-                  ? `Last sync: ${formatRelativeDate(data.summary.lastSyncAt)}`
-                  : 'Connect Google AdMob & sync Analytics for live earnings.'}
+                {data.revenueReadiness.adMobConnected || data.revenueReadiness.unityAdsConnected
+                  ? `AdMob + Unity · Sync: ${formatRelativeDate(data.summary.lastSyncAt)}`
+                  : 'Connect Google AdMob or Unity Ads for live earnings.'}
               </div>
             </div>
+          </div>
+
+          <BusinessDashboardPanels overview={data} />
+
+          {/* 4-Column Live Operations, Economy & Safety Strip */}
+          <div className="ess-card ess-strip">
+            <Link href="/super-admin/publisher/live-ops/tables" className="ess-kpi">
+              <div className="text-[13px] font-medium text-[var(--muted)]">Online players &amp; pods</div>
+              <div className="disp my-1 text-[34px] font-extrabold leading-none tracking-tight text-[var(--ink)]">
+                {formatInteger(data.summary.onlinePlayersCount ?? 0)}
+              </div>
+              <div className="text-[13px] text-[var(--muted)]">
+                {formatInteger(data.summary.activeTablesCount ?? 0)} active tables ·{' '}
+                {formatInteger(data.summary.healthyPodsCount ?? 0)} healthy pods
+              </div>
+            </Link>
+
+            <Link href="/super-admin/publisher/players" className="ess-kpi">
+              <div className="text-[13px] font-medium text-[var(--muted)]">Wallet ledger entries</div>
+              <div className="disp my-1 text-[34px] font-extrabold leading-none tracking-tight text-[var(--ink)]">
+                {formatInteger(data.summary.walletTransactionsCount ?? 0)}
+              </div>
+              <div className="text-[13px] text-[var(--muted)]">
+                Coins, Gems &amp; Golden Keys audit ledger
+              </div>
+            </Link>
+
+            <Link href="/super-admin/publisher/safety" className="ess-kpi">
+              <div className="text-[13px] font-medium text-[var(--muted)]">Moderation &amp; safety alerts</div>
+              <div className="disp my-1 text-[34px] font-extrabold leading-none tracking-tight text-[var(--ink)]">
+                {formatInteger(data.summary.pendingChatReportsCount ?? 0)}
+              </div>
+              <div className="text-[13px] text-[var(--muted)]">
+                {formatInteger(data.summary.activeBansCount ?? 0)} active player, device &amp; IP bans
+              </div>
+            </Link>
+
+            <Link href="/super-admin/publisher/google-play?tab=aab-gates" className="ess-kpi">
+              <div className="text-[13px] font-medium text-[var(--muted)]">Blocked AAB release gates</div>
+              <div className="disp my-1 text-[34px] font-extrabold leading-none tracking-tight text-[var(--ink)]">
+                {formatInteger(data.summary.blockedAabGatesCount ?? 0)}
+              </div>
+              <div className="text-[13px] text-[var(--muted)]">
+                Pre-AAB Play Store readiness checks
+              </div>
+            </Link>
           </div>
 
           {/* Main Grid: Auto-Discovered Games + Integration Readiness & Timeline */}
           <div className="ess-grid-2">
             <div className="ess-card">
               <div className="flex items-center justify-between px-6 pt-5 pb-2">
-                <h3 className="m-0 text-[19px] font-bold text-[var(--ink)]">
+                <h2 className="m-0 text-[19px] font-bold text-[var(--ink)]">
                   Auto-discovered games
-                </h3>
+                </h2>
                 <Link
                   href="/super-admin/publisher/games"
                   className="text-sm font-bold text-[var(--blue)] hover:underline"
@@ -239,7 +293,11 @@ export default function PublisherDashboardPage() {
                               href={`/super-admin/publisher/games/${game.id}`}
                               className="flex items-center gap-3"
                             >
-                              <GameTile gameKey={game.gameKey} displayName={game.displayName} />
+                              <GameTile
+                                gameKey={game.gameKey}
+                                displayName={game.displayName}
+                                iconUrl={game.iconUrl}
+                              />
                               <div>
                                 <b className="block text-[var(--ink)] hover:text-[var(--blue)]">
                                   {game.displayName}
@@ -274,9 +332,9 @@ export default function PublisherDashboardPage() {
               {/* Integration Readiness Ring Card */}
               <div className="ess-card">
                 <div className="px-6 pt-5 pb-2">
-                  <h3 className="m-0 text-[19px] font-bold text-[var(--ink)]">
+                  <h2 className="m-0 text-[19px] font-bold text-[var(--ink)]">
                     Integration readiness
-                  </h3>
+                  </h2>
                 </div>
                 <div className="flex items-center gap-4 px-6 pt-1 pb-4">
                   <svg
@@ -308,11 +366,11 @@ export default function PublisherDashboardPage() {
                   </svg>
                   <div>
                     <b className="disp block text-xl font-extrabold text-[var(--ink)]">
-                      {connectedProvidersCount} of 3 connected
+                      {connectedProvidersCount} of 4 connected
                     </b>
                     <span className="text-[13px] text-[var(--muted)]">
                       {connectedProvidersCount === 0
-                        ? 'Connect AdMob first to unlock revenue.'
+                        ? 'Connect AdMob or Unity Ads to unlock revenue.'
                         : 'Live provider sync statuses below.'}
                     </span>
                   </div>
@@ -320,6 +378,7 @@ export default function PublisherDashboardPage() {
 
                 {[
                   { label: 'Google AdMob API', ok: data.revenueReadiness.adMobConnected },
+                  { label: 'Unity Ads Monetization v2', ok: Boolean(data.revenueReadiness.unityAdsConnected) },
                   { label: 'Google Play Developer API', ok: data.revenueReadiness.playConnected },
                   { label: 'Google Analytics 4 (GA4)', ok: data.revenueReadiness.ga4Connected },
                 ].map((row) => (
@@ -339,7 +398,7 @@ export default function PublisherDashboardPage() {
               {/* Recent Activity Timeline */}
               <div className="ess-card">
                 <div className="flex items-center justify-between px-6 pt-5 pb-2">
-                  <h3 className="m-0 text-[19px] font-bold text-[var(--ink)]">Recent activity</h3>
+                  <h2 className="m-0 text-[19px] font-bold text-[var(--ink)]">Recent activity</h2>
                   {hasPermission(PERMISSIONS.PUBLISHER_AUDIT_READ) && (
                     <Link
                       href="/super-admin/settings?tab=audit"
@@ -360,8 +419,8 @@ export default function PublisherDashboardPage() {
                       const isBad = item.status === 'DENIED' || item.status === 'FAILED';
                       return (
                         <div key={item.id} className={`ess-event ${isBad ? 'is-bad' : ''}`}>
-                          <div className="min-w-0">
-                            <b className="mono block break-words text-[var(--ink)]">{item.action}</b>
+                          <div className="min-w-0 flex-1">
+                            <b className="mono block break-all text-[11px] tracking-[-0.02em] text-[var(--ink)]">{item.action}</b>
                             <span className="block text-[13px] text-[var(--muted)]">
                               {item.actorEmail ?? 'system'} · {formatRelativeDate(item.createdAt)}
                             </span>

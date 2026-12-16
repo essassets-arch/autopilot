@@ -8,6 +8,7 @@ export interface GameSummaryDto {
   environment: string;
   status: string;
   unityVersion: string | null;
+  iconUrl: string | null;
   lastHeartbeatAt: string | null;
   lastConfigAckVersion: string | null;
   lastConfigAckAt: string | null;
@@ -19,6 +20,7 @@ export interface GameSummaryDto {
     adMobReady: boolean;
     playReady: boolean;
     analyticsReady: boolean;
+    unityAdsReady?: boolean;
     ga4PropertyId: string | null;
     lastSyncedAt: string | null;
   } | null;
@@ -46,11 +48,21 @@ export interface OverviewResponseDto {
     globalKillSwitchActive: boolean;
     adsEnabledGlobally: boolean;
     lastSyncAt: string | null;
+    onlinePlayersCount?: number;
+    healthyPodsCount?: number;
+    activeTablesCount?: number;
+    walletTransactionsCount?: number;
+    pendingChatReportsCount?: number;
+    activeBansCount?: number;
+    blockedAabGatesCount?: number;
+    unityAdsAppsCount?: number;
+    unityAdsPlacementsCount?: number;
   };
   revenueReadiness: {
     adMobConnected: boolean;
     playConnected: boolean;
     ga4Connected: boolean;
+    unityAdsConnected?: boolean;
     todayEstimatedRevenue: string | null;
     note: string;
   };
@@ -149,6 +161,7 @@ export interface GameAdControlDto {
   gameId: string;
   gameKey: string;
   displayName: string;
+  iconUrl?: string | null;
   platform: string;
   environment: string;
   status: string;
@@ -183,6 +196,15 @@ export interface GameAdControlDto {
       requireServerSideVerification: boolean;
       allowRewardedWhenInterstitialsDisabled: boolean;
       notes?: string;
+    };
+    liveOpsConfig?: {
+      maintenanceMode: boolean;
+      maintenanceMessage: string | null;
+      coinMultiplier: number;
+      botWaitSeconds: number;
+      minSupportedVersion: string | null;
+      forceUpdateUrl: string | null;
+      inGameAnnouncement: string | null;
     };
     updatedAt: string;
   };
@@ -289,7 +311,33 @@ export interface GameConfigsResponseDto {
     publishedAt: string | null;
     expiresAt: string | null;
     payloadSha256: string;
+    payloadJson?: Record<string, unknown>;
   } | null;
+  rolloutSummary?: {
+    rolloutStage:
+      | 'NO_CONFIG'
+      | 'DRAFT_ONLY'
+      | 'PENDING_APPROVAL'
+      | 'APPROVED_READY_TO_PUBLISH'
+      | 'PUBLISHED_AWAITING_DEVICES'
+      | 'ADOPTED';
+    latestVersionNumber: string | null;
+    latestPublishedVersion: string | null;
+    totalAckReports: number;
+    distinctDevicesAcked: number;
+    latestPublishedAdoptedDevices: number;
+    adoptionRatePct: string | null;
+    byVersion: Array<{
+      configVersion: string;
+      totalAcks: number;
+      applied: number;
+      rejectedSignature: number;
+      rejectedSchema: number;
+      offlineCache: number;
+      platforms: string[];
+      lastAckAt: string;
+    }>;
+  };
   items: RemoteConfigVersionDto[];
   deviceAcks: DeviceConfigAckDto[];
   ackSummary: Record<string, number>;
@@ -309,6 +357,7 @@ export interface ApprovalRequestDto {
   status: string;
   reason: string | null;
   reviewNotes: string | null;
+  requestedByUserId?: string;
   requestedByEmail: string;
   reviewedByEmail: string | null;
   createdAt: string;
@@ -329,4 +378,181 @@ export interface ApprovalRequestDto {
     versionName: string | null;
     versionCode: string | null;
   } | null;
+}
+
+
+export interface GameFixActionDto {
+  key: 'admob' | 'unity' | 'ga4' | 'play' | 'config' | 'sdk';
+  label: string;
+  description: string;
+  href: string;
+  priority: 'action_required' | 'recommended';
+}
+
+export interface GameReadinessChecklistDto {
+  gameRegistered: boolean;
+  playLinked: boolean;
+  adMobMapped: boolean;
+  adMobWriteStatus: string;
+  unityAdsLinked: boolean;
+  ga4Linked: boolean;
+  sdkKeyProvisioned: boolean;
+  remoteConfigPublished: boolean;
+  completedCount: number;
+  totalCount: number;
+  scorePct: number;
+}
+
+export interface GameMonetizationSnapshotDto {
+  links: {
+    playLinked: boolean;
+    playPackageName: string | null;
+    adMobAppsCount: number;
+    adMobUnitsCount: number;
+    unityAdsLinked: boolean;
+    unityAppsCount: number;
+    unityGameIds: string[];
+    ga4PropertyId: string | null;
+    publishedConfigCount: number;
+    draftConfigCount: number;
+  };
+  performance: {
+    todayAdMobRevenueLabel: string | null;
+    period30dAdMobRevenueLabel: string | null;
+    period30dAdMobUsdMicros: string;
+    period30dAdMobImpressions: string;
+    period30dAdMobEcpm: string | null;
+    todayUnityRevenueUsd: string | null;
+    period30dUnityRevenueUsd: string | null;
+    period30dUnityRevenueMicros: string;
+    period30dUnityStarts: string;
+    period30dUnityEcpmUsd: string | null;
+    combined30dUsd: string | null;
+    previous30dUsdDeltaPct: string | null;
+    ga4ActiveUsers30d: number | null;
+    ga4NewUsers30d: number | null;
+    downloads30d: number | null;
+    lastAdMobSyncAt: string | null;
+    lastUnitySyncAt: string | null;
+  };
+  readinessChecklist: GameReadinessChecklistDto;
+  fixActions: GameFixActionDto[];
+  primaryFixAction: GameFixActionDto | null;
+  comparisonTags: string[];
+}
+
+export interface PortfolioComparisonSummaryDto {
+  totalEvaluatedGames: number;
+  adMobWriteAccessStatus: string;
+  highestEarning: { gameId: string; displayName: string; valueLabel: string } | null;
+  highestEcpm: { gameId: string; displayName: string; valueLabel: string } | null;
+  mostDownloaded: { gameId: string; displayName: string; downloads: number } | null;
+  highImpressionsLowRevenue: Array<{
+    gameId: string;
+    displayName: string;
+    impressions: string;
+    eCpm: string;
+  }>;
+  decliningRevenue: Array<{ gameId: string; displayName: string; deltaPct: string }>;
+  disconnectedAnalytics: Array<{
+    gameId: string;
+    displayName: string;
+    missingProviders: string[];
+  }>;
+  unpublishedConfigs: Array<{ gameId: string; displayName: string }>;
+}
+
+export interface EnrichedGameSummaryDto extends GameSummaryDto {
+  monetizationSnapshot?: GameMonetizationSnapshotDto | null;
+}
+
+export interface PaginatedGamesPerformanceResponseDto
+  extends PaginatedResponse<EnrichedGameSummaryDto> {
+  portfolioComparison?: PortfolioComparisonSummaryDto;
+}
+
+export interface SerializedUnityWindowDto {
+  revenueMicros: string;
+  revenueUsd: string | null;
+  adRequests: string;
+  availableCount: string;
+  starts: string;
+  views: string;
+  fillRatePct: string | null;
+  completionRatePct: string | null;
+  eCpmUsd: string | null;
+  hasData: boolean;
+}
+
+export interface BusinessOverviewDto {
+  reportDateUtc: string;
+  adMob: {
+    todayByCurrency: Array<{
+      currencyCode: string;
+      estimatedEarningsMicros: string;
+      estimatedEarnings: string;
+      impressions: string;
+      adRequests: string;
+      matchedRequests: string;
+      matchRatePct: string | null;
+      showRatePct: string | null;
+      eCpm: string | null;
+      clicks: string;
+    }>;
+    last7DaysUsd: string | null;
+    lastSyncedAt: string | null;
+    writeAccessStatus: string;
+  };
+  unityAds: {
+    connected: boolean;
+    organizationId: string | null;
+    today: SerializedUnityWindowDto;
+    last7Days: SerializedUnityWindowDto;
+    lastSyncedAt: string | null;
+  };
+  ga4: {
+    connected: boolean;
+    todayActiveUsers: number | null;
+    todayNewUsers: number | null;
+    last30dActiveUsers: number | null;
+    last30dNewUsers: number | null;
+    uniqueAdReach: null;
+    lastSyncedAt: string | null;
+  };
+  playAndTelemetry: {
+    linkedPlayGamesCount: number;
+    todayDownloads: number | null;
+    last30dDownloads: number | null;
+    source: string;
+  };
+  reconciledRevenue: {
+    todayCombinedUsd: string | null;
+    todayAdMobUsd: string | null;
+    todayUnityAdsUsd: string | null;
+    nonUsdTodayCurrencies: Array<{ currencyCode: string; estimatedEarnings: string }>;
+    isEstimated: boolean;
+    unityInAdMobMediationDetected: boolean;
+    mediationUnityUsd: string | null;
+    mediationDedupNote: string;
+  };
+}
+
+export interface IntegrationCoverageDto {
+  totalGames: number;
+  playLinkedGames: number;
+  adMobMappedGames: number;
+  adMobGamesWithMetrics: number;
+  adMobWriteAccessStatus: string;
+  unityAdsLinkedGames: number;
+  unityAdsGamesWithMetrics: number;
+  ga4LinkedGames: number;
+  ga4GamesWithMetrics: number;
+  publishedConfigsCount: number;
+  heartbeatsCount: number;
+  coverageWarnings: string[];
+}
+
+export interface ConsolidatedOverviewResponseDto extends OverviewResponseDto {
+  businessOverview?: BusinessOverviewDto;
+  integrationCoverage?: IntegrationCoverageDto;
 }

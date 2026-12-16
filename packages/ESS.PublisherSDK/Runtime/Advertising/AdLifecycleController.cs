@@ -93,9 +93,17 @@ namespace ESS.PublisherSDK.Advertising
                 rejectionReason = $"Unknown placement '{placementKey}'.";
                 return false;
             }
-            if (!_privacy.CanServeFormat(_activePayload, placement.Format, placementKey))
+            PlacementRuntimeState state = GetOrCreateState(placementKey);
+            if (!AdPolicyEvaluationHelper.ValidateCanLoad(
+                    _activePayload,
+                    _privacy,
+                    state,
+                    placementKey,
+                    placement.Format,
+                    IsGameplayActive,
+                    utcNow,
+                    out rejectionReason))
             {
-                rejectionReason = $"Blocked by policy or privacy gates for '{placementKey}'.";
                 return false;
             }
 
@@ -108,18 +116,6 @@ namespace ESS.PublisherSDK.Advertising
             if (_useTestAdsOnly && !GoogleTestAdUnits.IsGoogleTestUnit(resolvedUnitId))
             {
                 rejectionReason = "Safety guard blocked non-test ad unit while running in test/development mode.";
-                return false;
-            }
-
-            PlacementRuntimeState state = GetOrCreateState(placementKey);
-            if (state.IsLoading || state.IsLoaded)
-            {
-                rejectionReason = null;
-                return false; // Avoid duplicate load calls
-            }
-            if (utcNow < state.NextRetryAllowedUtc)
-            {
-                rejectionReason = "Waiting for exponential retry backoff window.";
                 return false;
             }
 
@@ -159,48 +155,22 @@ namespace ESS.PublisherSDK.Advertising
                 return false;
             }
 
-            if (!_privacy.CanServeFormat(_activePayload, placement.Format, placementKey))
-            {
-                rejectionReason = "Blocked by privacy, consent, country, or kill-switch rules.";
-                return false;
-            }
-
-            if (placement.Format == "INTERSTITIAL")
-            {
-                if (IsGameplayActive)
-                {
-                    rejectionReason = "Interstitials must never interrupt active gameplay.";
-                    return false;
-                }
-                if (_roundsSinceLastInterstitial < _activePayload.Policy.InterstitialIntervalRounds)
-                {
-                    rejectionReason = $"Interstitial round interval not met ({_roundsSinceLastInterstitial}/{_activePayload.Policy.InterstitialIntervalRounds}).";
-                    return false;
-                }
-                if (_lastInterstitialShownUtc != DateTime.MinValue &&
-                    (utcNow - _lastInterstitialShownUtc).TotalSeconds < _activePayload.Policy.CooldownSeconds)
-                {
-                    rejectionReason = "Global interstitial cooldown window active.";
-                    return false;
-                }
-            }
-
-            if (_totalSessionImpressions >= _activePayload.Policy.SessionCap)
-            {
-                rejectionReason = "Session ad cap reached.";
-                return false;
-            }
-
             PlacementRuntimeState state = GetOrCreateState(placementKey);
-            if (state.SessionImpressions >= placement.MaxPerSession)
+            if (!AdPolicyEvaluationHelper.ValidateCanShow(
+                    _activePayload,
+                    _privacy,
+                    state,
+                    placementKey,
+                    placement.Format,
+                    placement.MaxPerSession,
+                    placement.DailyCap,
+                    IsGameplayActive,
+                    _roundsSinceLastInterstitial,
+                    _lastInterstitialShownUtc,
+                    _totalSessionImpressions,
+                    utcNow,
+                    out rejectionReason))
             {
-                rejectionReason = "Placement session cap reached.";
-                return false;
-            }
-
-            if (!state.IsLoaded || state.IsShowing)
-            {
-                rejectionReason = state.IsShowing ? "Ad already presenting." : "Ad not loaded yet.";
                 return false;
             }
 
@@ -266,14 +236,32 @@ namespace ESS.PublisherSDK.Advertising
 
         public PlacementRuntimeState GetState(string placementKey) => GetOrCreateState(placementKey);
 
-        private string ResolveAdUnitId(PlacementConfig placement)
+        public string ResolveUnitIdForCurrentPlatform(PlacementConfig placement)
         {
             if (_useTestAdsOnly)
             {
                 return GoogleTestAdUnits.GetTestUnitId(placement.Format, _isIosPlatform);
             }
+            if (_isIosPlatform && !string.IsNullOrEmpty(placement.IosAdUnitId))
+            {
+                return placement.IosAdUnitId;
+            }
+            if (!_isIosPlatform && !string.IsNullOrEmpty(placement.AndroidAdUnitId))
+            {
+                return placement.AndroidAdUnitId;
+            }
             return placement.AdUnitId;
         }
+
+        private string ResolveAdUnitId(PlacementConfig placement) =>
+            ResolveUnitIdForCurrentPlatform(placement);
+
+        private bool IsGameplayBannerBlocked(PlacementConfig placement) =>
+            AdPolicyEvaluationHelper.IsGameplayBannerBlocked(
+                _activePayload,
+                placement.PlacementKey,
+                placement.Format,
+                IsGameplayActive);
 
         private PlacementRuntimeState GetOrCreateState(string placementKey)
         {

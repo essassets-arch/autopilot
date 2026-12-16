@@ -1,16 +1,24 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
+import { z } from 'zod';
 import {
   AnalyticsExportQuerySchema,
   AnalyticsFilterQuerySchema,
   AnalyticsGamesQuerySchema,
+  CohortAnalyticsQuerySchema,
+  ComputeReconciliationSchema,
+  CreateScheduledReportSchema,
   PERMISSIONS,
   SetGameGa4PropertySchema,
   SyncAnalyticsSchema,
+  UpdateScheduledReportSchema,
   UuidParamSchema,
 } from '@ess/shared';
 import type { buildAuthGuards } from '../../core/auth/auth.middleware.js';
 import { GoogleOAuthError } from '../google-auth/google-oauth.service.js';
 import { AnalyticsService, AnalyticsServiceError } from './analytics.service.js';
+import type { ScheduledReportsService } from './scheduled-reports.service.js';
+
+const ScheduleIdParamSchema = z.object({ id: z.string().uuid() });
 
 function handleAnalyticsError(err: unknown, reply: FastifyReply) {
   if (err instanceof AnalyticsServiceError || err instanceof GoogleOAuthError) {
@@ -26,10 +34,11 @@ export async function registerAnalyticsRoutes(
   app: FastifyInstance,
   deps: {
     analyticsService: AnalyticsService;
+    scheduledReportsService: ScheduledReportsService;
     guards: ReturnType<typeof buildAuthGuards>;
   },
 ): Promise<void> {
-  const { analyticsService, guards } = deps;
+  const { analyticsService, scheduledReportsService, guards } = deps;
 
   app.get(
     '/api/v1/publisher/analytics/overview',
@@ -179,6 +188,63 @@ export async function registerAnalyticsRoutes(
   );
 
   app.get(
+    '/api/v1/publisher/analytics/networks',
+    {
+      preHandler: [
+        guards.authenticateSession,
+        guards.requirePermission(PERMISSIONS.PUBLISHER_ANALYTICS_READ),
+      ],
+    },
+    async (request, reply) => {
+      const parsed = AnalyticsFilterQuerySchema.safeParse(request.query);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid network comparison query.',
+          details: parsed.error.flatten(),
+        });
+      }
+      try {
+        return await analyticsService.getNetworkComparison(parsed.data);
+      } catch (err) {
+        return handleAnalyticsError(err, reply);
+      }
+    },
+  );
+
+  app.post(
+    '/api/v1/publisher/analytics/reconcile',
+    {
+      preHandler: [
+        guards.verifyCsrf,
+        guards.authenticateSession,
+        guards.requirePermission(PERMISSIONS.PUBLISHER_ANALYTICS_READ),
+      ],
+    },
+    async (request, reply) => {
+      const parsed = ComputeReconciliationSchema.safeParse(request.body ?? {});
+      if (!parsed.success) {
+        return reply.code(400).send({
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid reconciliation parameters.',
+          details: parsed.error.flatten(),
+        });
+      }
+      const principal = request.principal!;
+      try {
+        return await analyticsService.runReconciliation(parsed.data, {
+          userId: principal.userId,
+          email: principal.email,
+          ipAddress: request.ip,
+          userAgent: request.headers['user-agent'],
+        });
+      } catch (err) {
+        return handleAnalyticsError(err, reply);
+      }
+    },
+  );
+
+  app.get(
     '/api/v1/publisher/analytics/export',
     {
       preHandler: [
@@ -207,6 +273,192 @@ export async function registerAnalyticsRoutes(
           .header('Content-Type', result.contentType)
           .header('Content-Disposition', `attachment; filename="${result.filename}"`)
           .send(result.body);
+      } catch (err) {
+        return handleAnalyticsError(err, reply);
+      }
+    },
+  );
+
+  app.get(
+    '/api/v1/publisher/analytics/cohorts',
+    {
+      preHandler: [
+        guards.authenticateSession,
+        guards.requirePermission(PERMISSIONS.PUBLISHER_ANALYTICS_READ),
+      ],
+    },
+    async (request, reply) => {
+      const parsed = CohortAnalyticsQuerySchema.safeParse(request.query);
+      if (!parsed.success) {
+        return reply.code(400).send({
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid cohort analytics query parameters.',
+          details: parsed.error.flatten(),
+        });
+      }
+      try {
+        return await analyticsService.getCohorts(parsed.data);
+      } catch (err) {
+        return handleAnalyticsError(err, reply);
+      }
+    },
+  );
+
+  app.get(
+    '/api/v1/publisher/analytics/scheduled-reports',
+    {
+      preHandler: [
+        guards.authenticateSession,
+        guards.requirePermission(PERMISSIONS.PUBLISHER_ANALYTICS_READ),
+      ],
+    },
+    async () => scheduledReportsService.listSchedules(),
+  );
+
+  app.post(
+    '/api/v1/publisher/analytics/scheduled-reports',
+    {
+      preHandler: [
+        guards.verifyCsrf,
+        guards.authenticateSession,
+        guards.requirePermission(PERMISSIONS.PUBLISHER_ANALYTICS_EXPORT),
+      ],
+    },
+    async (request, reply) => {
+      const parsed = CreateScheduledReportSchema.safeParse(request.body ?? {});
+      if (!parsed.success) {
+        return reply.code(400).send({
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid scheduled report configuration.',
+          details: parsed.error.flatten(),
+        });
+      }
+      const principal = request.principal!;
+      try {
+        const created = await scheduledReportsService.createSchedule(parsed.data, {
+          userId: principal.userId,
+          email: principal.email,
+          ipAddress: request.ip,
+          userAgent: request.headers['user-agent'],
+        });
+        return reply.code(201).send(created);
+      } catch (err) {
+        return handleAnalyticsError(err, reply);
+      }
+    },
+  );
+
+  app.patch(
+    '/api/v1/publisher/analytics/scheduled-reports/:id',
+    {
+      preHandler: [
+        guards.verifyCsrf,
+        guards.authenticateSession,
+        guards.requirePermission(PERMISSIONS.PUBLISHER_ANALYTICS_EXPORT),
+      ],
+    },
+    async (request, reply) => {
+      const params = ScheduleIdParamSchema.safeParse(request.params);
+      if (!params.success) {
+        return reply.code(400).send({ code: 'VALIDATION_ERROR', message: 'Invalid schedule ID.' });
+      }
+      const parsed = UpdateScheduledReportSchema.safeParse(request.body ?? {});
+      if (!parsed.success) {
+        return reply.code(400).send({
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid scheduled report update payload.',
+          details: parsed.error.flatten(),
+        });
+      }
+      const principal = request.principal!;
+      try {
+        return await scheduledReportsService.updateSchedule(params.data.id, parsed.data, {
+          userId: principal.userId,
+          email: principal.email,
+          ipAddress: request.ip,
+          userAgent: request.headers['user-agent'],
+        });
+      } catch (err) {
+        return handleAnalyticsError(err, reply);
+      }
+    },
+  );
+
+  app.delete(
+    '/api/v1/publisher/analytics/scheduled-reports/:id',
+    {
+      preHandler: [
+        guards.verifyCsrf,
+        guards.authenticateSession,
+        guards.requirePermission(PERMISSIONS.PUBLISHER_ANALYTICS_EXPORT),
+      ],
+    },
+    async (request, reply) => {
+      const params = ScheduleIdParamSchema.safeParse(request.params);
+      if (!params.success) {
+        return reply.code(400).send({ code: 'VALIDATION_ERROR', message: 'Invalid schedule ID.' });
+      }
+      const principal = request.principal!;
+      try {
+        return await scheduledReportsService.deleteSchedule(params.data.id, {
+          userId: principal.userId,
+          email: principal.email,
+          ipAddress: request.ip,
+          userAgent: request.headers['user-agent'],
+        });
+      } catch (err) {
+        return handleAnalyticsError(err, reply);
+      }
+    },
+  );
+
+  app.post(
+    '/api/v1/publisher/analytics/scheduled-reports/:id/run',
+    {
+      preHandler: [
+        guards.verifyCsrf,
+        guards.authenticateSession,
+        guards.requirePermission(PERMISSIONS.PUBLISHER_ANALYTICS_EXPORT),
+      ],
+    },
+    async (request, reply) => {
+      const params = ScheduleIdParamSchema.safeParse(request.params);
+      if (!params.success) {
+        return reply.code(400).send({ code: 'VALIDATION_ERROR', message: 'Invalid schedule ID.' });
+      }
+      const principal = request.principal!;
+      try {
+        return await scheduledReportsService.triggerScheduleRun(params.data.id, {
+          userId: principal.userId,
+          email: principal.email,
+          ipAddress: request.ip,
+          userAgent: request.headers['user-agent'],
+        });
+      } catch (err) {
+        return handleAnalyticsError(err, reply);
+      }
+    },
+  );
+
+  app.get(
+    '/api/v1/publisher/analytics/scheduled-reports/runs/:id/download',
+    {
+      preHandler: [
+        guards.authenticateSession,
+        guards.requirePermission(PERMISSIONS.PUBLISHER_ANALYTICS_EXPORT),
+      ],
+    },
+    async (request, reply) => {
+      const params = ScheduleIdParamSchema.safeParse(request.params);
+      if (!params.success) {
+        return reply.code(400).send({ code: 'VALIDATION_ERROR', message: 'Invalid run ID.' });
+      }
+      try {
+        const dl = await scheduledReportsService.getRunDownload(params.data.id);
+        return reply
+          .header('Content-Type', dl.contentType)
+          .header('Content-Disposition', `attachment; filename="${dl.fileName}"`)
+          .send(dl.body);
       } catch (err) {
         return handleAnalyticsError(err, reply);
       }

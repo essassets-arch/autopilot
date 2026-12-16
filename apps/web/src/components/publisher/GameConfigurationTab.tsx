@@ -2,14 +2,19 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { Check, Copy, Eye, KeyRound, Plus, RotateCcw, Send, ShieldCheck } from 'lucide-react';
+import { Check, Copy, Eye, KeyRound, Plus, RotateCcw, Send, ShieldCheck, Sliders } from 'lucide-react';
 import { PERMISSIONS } from '@ess/shared';
 import { useAuth } from '@/components/auth/AuthContext';
 import { EmptyState, ErrorBlock, LoadingCards } from '@/components/shell/StateBlocks';
 import { StatusBadge } from '@/components/shell/StatusBadge';
+import { JsonDiffViewer } from '@/components/publisher/JsonDiffViewer';
 import { apiRequest } from '@/lib/api-client';
 import { formatRelativeDate } from '@/lib/formatters';
-import type { GameConfigsResponseDto, RemoteConfigVersionDto } from '@/lib/publisher-types';
+import type {
+  GameAdControlDto,
+  GameConfigsResponseDto,
+  RemoteConfigVersionDto,
+} from '@/lib/publisher-types';
 
 type ActiveModal =
   | { type: 'inspect'; version: RemoteConfigVersionDto }
@@ -33,12 +38,23 @@ export function GameConfigurationTab({
     hasPermission(PERMISSIONS.PUBLISHER_REMOTE_CONFIG_PUBLISH);
   const canApprove = hasPermission(PERMISSIONS.PUBLISHER_APPROVALS_MANAGE);
   const canPublish = hasPermission(PERMISSIONS.PUBLISHER_REMOTE_CONFIG_PUBLISH);
+  const canManageLiveOps = hasPermission(PERMISSIONS.PUBLISHER_LIVEOPS_MANAGE);
 
   const [data, setData] = useState<GameConfigsResponseDto | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [page, setPage] = useState(1);
+
+  // Zero-Upload Remote Live-Ops state
+  const [maintenanceMode, setMaintenanceMode] = useState(false);
+  const [maintenanceMessage, setMaintenanceMessage] = useState('');
+  const [coinMultiplier, setCoinMultiplier] = useState('1');
+  const [botWaitSeconds, setBotWaitSeconds] = useState('15');
+  const [minSupportedVersion, setMinSupportedVersion] = useState('');
+  const [forceUpdateUrl, setForceUpdateUrl] = useState('');
+  const [inGameAnnouncement, setInGameAnnouncement] = useState('');
+  const [savingLiveOps, setSavingLiveOps] = useState(false);
 
   const [copiedKey, setCopiedKey] = useState(false);
   const [creatingSnapshot, setCreatingSnapshot] = useState(false);
@@ -56,10 +72,25 @@ export function GameConfigurationTab({
       setLoading(true);
       setError(null);
       try {
-        const res = await apiRequest<GameConfigsResponseDto>(
-          `/api/v1/publisher/remote-config/games/${gameId}/versions?page=${pageNum}&pageSize=10`,
-        );
+        const [res, controlRes] = await Promise.all([
+          apiRequest<GameConfigsResponseDto>(
+            `/api/v1/publisher/remote-config/games/${gameId}/versions?page=${pageNum}&pageSize=10`,
+          ),
+          apiRequest<{ game: GameAdControlDto }>(
+            `/api/v1/publisher/ad-controls/games/${gameId}`,
+          ).catch(() => null),
+        ]);
         setData(res);
+        if (controlRes?.game.adPolicy.liveOpsConfig) {
+          const lo = controlRes.game.adPolicy.liveOpsConfig;
+          setMaintenanceMode(lo.maintenanceMode);
+          setMaintenanceMessage(lo.maintenanceMessage ?? '');
+          setCoinMultiplier(String(lo.coinMultiplier ?? 1));
+          setBotWaitSeconds(String(lo.botWaitSeconds ?? 15));
+          setMinSupportedVersion(lo.minSupportedVersion ?? '');
+          setForceUpdateUrl(lo.forceUpdateUrl ?? '');
+          setInGameAnnouncement(lo.inGameAnnouncement ?? '');
+        }
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unable to load remote configuration history');
       } finally {
@@ -119,6 +150,42 @@ export function GameConfigurationTab({
       setError(err instanceof Error ? err.message : 'Unable to create configuration snapshot');
     } finally {
       setCreatingSnapshot(false);
+    }
+  };
+
+  const handleSaveLiveOps = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setNotice(null);
+    setError(null);
+    setSavingLiveOps(true);
+    try {
+      const res = await apiRequest<{ stagedConfigVersion: string | null }>(
+        `/api/v1/publisher/ad-controls/games/${gameId}/live-ops`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            liveOpsConfig: {
+              maintenanceMode,
+              maintenanceMessage: maintenanceMessage.trim() || null,
+              coinMultiplier: Number(coinMultiplier) || 1,
+              botWaitSeconds: Number(botWaitSeconds) || 0,
+              minSupportedVersion: minSupportedVersion.trim() || null,
+              forceUpdateUrl: forceUpdateUrl.trim() || null,
+              inGameAnnouncement: inGameAnnouncement.trim() || null,
+            },
+          }),
+        },
+      );
+      await loadConfigs(1);
+      setPage(1);
+      await onConfigChanged?.();
+      setNotice(
+        `Saved Zero-Upload Live-Ops settings and staged draft v${res.stagedConfigVersion ?? 'new'}. Publish the draft below to push live to Unity builds.`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save Live-Ops settings');
+    } finally {
+      setSavingLiveOps(false);
     }
   };
 
@@ -208,6 +275,151 @@ export function GameConfigurationTab({
 
       {data && (
         <>
+          {/* Zero-Upload Remote Live-Ops Controls */}
+          <form onSubmit={(e) => void handleSaveLiveOps(e)} className="ess-card p-6">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="rounded-xl bg-[var(--blue-s)] p-2 text-[var(--blue)]">
+                  <Sliders className="h-4 w-4" />
+                </div>
+                <div>
+                  <h2 className="m-0 text-lg font-bold">Zero-Upload Live-Ops Config</h2>
+                  <p className="m-0 text-xs text-[var(--muted)]">
+                    Change maintenance status, event coin multipliers, bot wait timing, and announcements without releasing a new store build.
+                  </p>
+                </div>
+              </div>
+              <StatusBadge
+                status={maintenanceMode ? 'FAILED' : 'HEALTHY'}
+                label={maintenanceMode ? 'Maintenance ON' : 'Live Gameplay'}
+              />
+            </div>
+
+            <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="flex items-center justify-between rounded-2xl bg-[var(--soft)] p-3.5 sm:col-span-2 lg:col-span-3">
+                <div>
+                  <label htmlFor="lo-maint" className="block text-sm font-bold text-[var(--ink)]">
+                    Maintenance Mode
+                  </label>
+                  <span className="text-xs text-[var(--muted)]">
+                    Locks new matchmaking rounds and shows the maintenance message to connected builds.
+                  </span>
+                </div>
+                <input
+                  id="lo-maint"
+                  name="maintenanceMode"
+                  type="checkbox"
+                  checked={maintenanceMode}
+                  onChange={(e) => setMaintenanceMode(e.target.checked)}
+                  className="h-5 w-5 accent-[var(--blue)]"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="lo-mult" className="mb-1 block text-xs font-bold">
+                  Event Coin Multiplier (0.1x–10x)
+                </label>
+                <input
+                  id="lo-mult"
+                  name="coinMultiplier"
+                  type="number"
+                  step="0.1"
+                  min={0.1}
+                  max={10}
+                  value={coinMultiplier}
+                  onChange={(e) => setCoinMultiplier(e.target.value)}
+                  className="ess-field-input"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="lo-bot" className="mb-1 block text-xs font-bold">
+                  Bot Waiting Time (seconds)
+                </label>
+                <input
+                  id="lo-bot"
+                  name="botWaitSeconds"
+                  type="number"
+                  min={0}
+                  max={300}
+                  value={botWaitSeconds}
+                  onChange={(e) => setBotWaitSeconds(e.target.value)}
+                  className="ess-field-input"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="lo-minver" className="mb-1 block text-xs font-bold">
+                  Minimum Supported App Version
+                </label>
+                <input
+                  id="lo-minver"
+                  name="minSupportedVersion"
+                  type="text"
+                  placeholder="e.g., 1.2.0"
+                  value={minSupportedVersion}
+                  onChange={(e) => setMinSupportedVersion(e.target.value)}
+                  className="ess-field-input mono"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label htmlFor="lo-announce" className="mb-1 block text-xs font-bold">
+                  In-Game Announcement Banner
+                </label>
+                <input
+                  id="lo-announce"
+                  name="inGameAnnouncement"
+                  type="text"
+                  placeholder="Optional ticker message shown inside game lobby"
+                  value={inGameAnnouncement}
+                  onChange={(e) => setInGameAnnouncement(e.target.value)}
+                  className="ess-field-input"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="lo-updateurl" className="mb-1 block text-xs font-bold">
+                  Force Update Store URL
+                </label>
+                <input
+                  id="lo-updateurl"
+                  name="forceUpdateUrl"
+                  type="url"
+                  placeholder="https://play.google.com/..."
+                  value={forceUpdateUrl}
+                  onChange={(e) => setForceUpdateUrl(e.target.value)}
+                  className="ess-field-input"
+                />
+              </div>
+
+              {maintenanceMode && (
+                <div className="sm:col-span-2 lg:col-span-3">
+                  <label htmlFor="lo-maintmsg" className="mb-1 block text-xs font-bold">
+                    Maintenance Message Shown to Players
+                  </label>
+                  <input
+                    id="lo-maintmsg"
+                    name="maintenanceMessage"
+                    type="text"
+                    placeholder="Scheduled maintenance in progress — back shortly."
+                    value={maintenanceMessage}
+                    onChange={(e) => setMaintenanceMessage(e.target.value)}
+                    className="ess-field-input"
+                  />
+                </div>
+              )}
+            </div>
+
+            {canManageLiveOps && (
+              <div className="mt-4 flex justify-end">
+                <button type="submit" disabled={savingLiveOps} className="ess-btn pri">
+                  {savingLiveOps ? 'Saving & Staging Draft…' : 'Save Live-Ops & Stage Draft'}
+                </button>
+              </div>
+            )}
+          </form>
+
           {/* Signing Key & Latest Live Release Overview */}
           <div className="grid gap-4 lg:grid-cols-2">
             <div className="ess-card p-6">
@@ -403,7 +615,7 @@ export function GameConfigurationTab({
                                 className="ess-btn py-1 text-xs"
                               >
                                 <Eye className="h-3.5 w-3.5" />
-                                Inspect
+                                Inspect &amp; Diff
                               </button>
 
                               {canCreateOrSubmit &&
@@ -523,12 +735,17 @@ export function GameConfigurationTab({
           <div className="ess-card overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-3 px-6 pt-5 pb-3">
               <div>
-                <h2 className="m-0 text-lg font-bold">Device Diagnostics & Acknowledgements</h2>
+                <h2 className="m-0 text-lg font-bold">Device Diagnostics &amp; Rollout Adoption</h2>
                 <p className="mt-0.5 text-xs text-[var(--muted)]">
-                  Recent verification reports sent by running Unity 6 clients.
+                  Rollout pipeline state and version adoption across running Unity 6 devices.
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
+                {data.rolloutSummary && (
+                  <span className="ess-pill ess-pill-blue">
+                    Stage: {data.rolloutSummary.rolloutStage}
+                  </span>
+                )}
                 <span className="ess-pill ess-pill-ok">
                   Applied: {data.ackSummary.APPLIED ?? 0}
                 </span>
@@ -543,6 +760,76 @@ export function GameConfigurationTab({
                 </span>
               </div>
             </div>
+
+            {data.rolloutSummary && (
+              <div className="mx-6 mb-4 grid gap-3 sm:grid-cols-4">
+                <div className="rounded-2xl bg-[var(--soft)] p-3.5 text-xs">
+                  <span className="text-[var(--muted)]">Live Published Version</span>
+                  <p className="disp mt-1 mb-0 text-lg font-extrabold">
+                    {data.rolloutSummary.latestPublishedVersion
+                      ? `v${data.rolloutSummary.latestPublishedVersion}`
+                      : 'Not Published'}
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-[var(--soft)] p-3.5 text-xs">
+                  <span className="text-[var(--muted)]">Distinct Reporting Devices</span>
+                  <p className="disp mt-1 mb-0 text-lg font-extrabold">
+                    {data.rolloutSummary.distinctDevicesAcked}
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-[var(--soft)] p-3.5 text-xs">
+                  <span className="text-[var(--muted)]">Adopted on Latest</span>
+                  <p className="disp mt-1 mb-0 text-lg font-extrabold text-[var(--mint)]">
+                    {data.rolloutSummary.latestPublishedAdoptedDevices}
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-[var(--soft)] p-3.5 text-xs">
+                  <span className="text-[var(--muted)]">Adoption Rate</span>
+                  <p className="disp mt-1 mb-0 text-lg font-extrabold text-[var(--blue)]">
+                    {data.rolloutSummary.adoptionRatePct !== null
+                      ? `${data.rolloutSummary.adoptionRatePct}%`
+                      : 'Awaiting device ACKs'}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {data.rolloutSummary && data.rolloutSummary.byVersion.length > 0 && (
+              <div className="mx-6 mb-4 overflow-hidden rounded-2xl border border-[var(--line)]">
+                <div className="ess-scroll">
+                  <table className="ess-table ess-table-compact">
+                    <thead>
+                      <tr>
+                        <th>Version</th>
+                        <th>Platforms</th>
+                        <th>Applied</th>
+                        <th>Offline Cache</th>
+                        <th>Rejected</th>
+                        <th>Total Reports</th>
+                        <th>Last Ack</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.rolloutSummary.byVersion.map((vRow) => (
+                        <tr key={vRow.configVersion}>
+                          <td className="mono font-bold">v{vRow.configVersion}</td>
+                          <td className="text-xs">{vRow.platforms.join(', ')}</td>
+                          <td className="font-bold text-[var(--mint)]">{vRow.applied}</td>
+                          <td className="text-xs text-[var(--muted)]">{vRow.offlineCache}</td>
+                          <td className="text-xs text-[var(--coral)]">
+                            {vRow.rejectedSignature + vRow.rejectedSchema}
+                          </td>
+                          <td className="mono text-xs">{vRow.totalAcks}</td>
+                          <td className="text-xs text-[var(--muted)]">
+                            {formatRelativeDate(vRow.lastAckAt)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
 
             {data.deviceAcks.length === 0 ? (
               <div className="p-6">
@@ -602,14 +889,39 @@ export function GameConfigurationTab({
             {modal.type === 'inspect' ? (
               <>
                 <h3 id="rc-modal-title" className="m-0 text-xl font-extrabold">
-                  Configuration Payload v{modal.version.versionNumber}
+                  Configuration Payload &amp; JSON Diff — v{modal.version.versionNumber}
                 </h3>
                 <p className="mt-1 break-all text-xs text-[var(--muted)]">
-                  SHA-256: <span className="mono break-all">{modal.version.payloadSha256}</span>
+                  Status: <b>{modal.version.status}</b> · SHA-256:{' '}
+                  <span className="mono break-all">{modal.version.payloadSha256}</span>
                 </p>
-                <pre className="mono mt-3 max-h-[420px] overflow-auto rounded-2xl bg-[var(--soft)] p-4 text-xs">
-                  {JSON.stringify(modal.version.payloadJson, null, 2)}
-                </pre>
+                {(() => {
+                  const idx = data?.items.findIndex((c) => c.id === modal.version.id) ?? -1;
+                  const prevCfg = idx >= 0 && data?.items[idx + 1] ? data.items[idx + 1] : null;
+                  const pubPayload =
+                    data?.latestPublished?.id !== modal.version.id &&
+                    data?.latestPublished?.payloadJson
+                      ? {
+                          label: `Published v${data.latestPublished.versionNumber}`,
+                          payload: data.latestPublished.payloadJson,
+                        }
+                      : null;
+                  const prevPayload = prevCfg
+                    ? {
+                        label: `Previous v${prevCfg.versionNumber}`,
+                        payload: prevCfg.payloadJson,
+                      }
+                    : null;
+
+                  return (
+                    <JsonDiffViewer
+                      targetLabel={`v${modal.version.versionNumber}`}
+                      targetPayload={modal.version.payloadJson}
+                      publishedBaseline={pubPayload}
+                      previousBaseline={prevPayload}
+                    />
+                  );
+                })()}
                 <div className="mt-4 flex justify-end">
                   <button type="button" onClick={() => setModal(null)} className="ess-btn pri">
                     Close

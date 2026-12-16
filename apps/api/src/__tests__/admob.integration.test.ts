@@ -119,6 +119,16 @@ describe('Phase 2 AdMob & Google OAuth Integration', () => {
               },
               appApprovalState: 'APPROVED',
             },
+            {
+              name: 'accounts/pub-9999888877776666/apps/2222333344',
+              appId: 'ca-app-pub-9999888877776666~2222333344',
+              platform: 'IOS',
+              linkedAppInfo: {
+                appStoreId: 'com.ess.phase2game',
+                displayName: 'Phase 2 Game iOS',
+              },
+              appApprovalState: 'APPROVED',
+            },
           ],
         }),
         { status: 200 },
@@ -147,10 +157,11 @@ describe('Phase 2 AdMob & Google OAuth Integration', () => {
           adTypes: string[];
           rewardSettings?: { unitAmount: string; unitType: string };
         };
+        const suffix = String(8888999900 + adUnitPostCount - 1);
         return new Response(
           JSON.stringify({
-            name: 'accounts/pub-9999888877776666/adUnits/8888999900',
-            adUnitId: 'ca-app-pub-9999888877776666/8888999900',
+            name: `accounts/pub-9999888877776666/adUnits/${suffix}`,
+            adUnitId: `ca-app-pub-9999888877776666/${suffix}`,
             appId: parsed.appId,
             displayName: parsed.displayName,
             adFormat: parsed.adFormat,
@@ -193,6 +204,7 @@ describe('Phase 2 AdMob & Google OAuth Integration', () => {
     });
     const game = await prisma.game.findUnique({ where: { gameKey: testGameKey } });
     if (game) {
+      await prisma.deviceConfigAck.deleteMany({ where: { gameId: game.id } });
       await prisma.adPlacementMapping.deleteMany({
         where: { placement: { gameId: game.id } },
       });
@@ -263,6 +275,8 @@ describe('Phase 2 AdMob & Google OAuth Integration', () => {
     });
     expect(gameRes.statusCode).toBe(201);
     const gameId = gameRes.json().game.id as string;
+    const sdkApiKey = gameRes.json().issuedSdkClientKey as string;
+    expect(sdkApiKey).toBeTruthy();
 
     // 1. Start OAuth
     const startRes = await app.inject({
@@ -303,12 +317,32 @@ describe('Phase 2 AdMob & Google OAuth Integration', () => {
       headers: { cookie: authCookies },
     });
     expect(appsRes.statusCode).toBe(200);
-    const appsBody = appsRes.json();
-    expect(appsBody.items).toHaveLength(1);
-    expect(appsBody.items[0].gameId).toBe(gameId);
-    const adMobAppId = appsBody.items[0].id as string;
+    const appsBody = appsRes.json() as {
+      items: Array<{ id: string; platform: string; gameId: string | null }>;
+    };
+    expect(appsBody.items).toHaveLength(2);
+    const androidApp = appsBody.items.find((item) => item.platform === 'ANDROID')!;
+    const iosApp = appsBody.items.find((item) => item.platform === 'IOS')!;
+    expect(androidApp.gameId).toBe(gameId);
+    const adMobAppId = androidApp.id;
 
-    // 4. Reject invalid REWARDED unit without reward settings
+    // 4. Unauthorized caller cannot access create AdMob unit
+    const unauthRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/publisher/admob/ad-units',
+      payload: {
+        adMobAccountId,
+        adMobAppId,
+        gameId,
+        displayName: 'Unauth Unit',
+        adFormat: 'BANNER',
+        adTypes: ['RICH_MEDIA'],
+        placementKey: 'unauth_banner',
+      },
+    });
+    expect([401, 403]).toContain(unauthRes.statusCode);
+
+    // Reject invalid REWARDED unit without reward settings
     const invalidRewardRes = await app.inject({
       method: 'POST',
       url: '/api/v1/publisher/admob/ad-units',
@@ -325,18 +359,19 @@ describe('Phase 2 AdMob & Google OAuth Integration', () => {
     });
     expect(invalidRewardRes.statusCode).toBe(400);
 
-    // 5. Create real REWARDED ad unit + test idempotent replay
+    // 5. Create real Android REWARDED ad unit + test idempotent replay
     const idemKey = `idem-test-${Date.now()}`;
     const createPayload = {
       adMobAccountId,
       adMobAppId,
       gameId,
-      displayName: 'Double Coins Reward',
+      displayName: 'Double Coins Reward Android',
       adFormat: 'REWARDED',
       adTypes: ['RICH_MEDIA', 'VIDEO'],
       rewardItem: 'coins',
       rewardAmount: 50,
       placementKey: 'reward_double_coins',
+      description: 'Double coins reward prompt',
       idempotencyKey: idemKey,
     };
 
@@ -347,7 +382,9 @@ describe('Phase 2 AdMob & Google OAuth Integration', () => {
       payload: createPayload,
     });
     expect(createRes.statusCode).toBe(201);
+    const androidUnitId = createRes.json().adUnit.id as string;
     expect(createRes.json().adUnit.googleAdUnitId).toBe('ca-app-pub-9999888877776666/8888999900');
+    expect(createRes.json().adUnit.googleCreationStatus).toBe('SUCCESS');
     expect(createRes.json().configDraft.versionNumber).toBe('2');
     expect(adUnitPostCount).toBe(1);
 
@@ -361,6 +398,211 @@ describe('Phase 2 AdMob & Google OAuth Integration', () => {
     expect(replayRes.statusCode).toBe(200);
     expect(replayRes.json().idempotentReplay).toBe(true);
     expect(adUnitPostCount).toBe(1);
+
+    // Create iOS REWARDED ad unit for SAME game + SAME placementKey -> preserves both Android & iOS IDs!
+    const createIosRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/publisher/admob/ad-units',
+      headers: { cookie: authCookies, 'x-csrf-token': authedCsrf },
+      payload: {
+        adMobAccountId,
+        adMobAppId: iosApp.id,
+        gameId,
+        displayName: 'Double Coins Reward iOS',
+        adFormat: 'REWARDED',
+        adTypes: ['RICH_MEDIA', 'VIDEO'],
+        rewardItem: 'coins',
+        rewardAmount: 50,
+        placementKey: 'reward_double_coins',
+      },
+    });
+    expect(createIosRes.statusCode).toBe(201);
+    expect(createIosRes.json().adUnit.googleAdUnitId).toBe('ca-app-pub-9999888877776666/8888999901');
+    const dualDraftPayload = createIosRes.json().configDraft.payloadJson as {
+      placements: Record<
+        string,
+        { androidAdUnitId: string | null; iosAdUnitId: string | null; dailyCap: number }
+      >;
+    };
+    expect(dualDraftPayload.placements.reward_double_coins?.androidAdUnitId).toBe(
+      'ca-app-pub-9999888877776666/8888999900',
+    );
+    expect(dualDraftPayload.placements.reward_double_coins?.iosAdUnitId).toBe(
+      'ca-app-pub-9999888877776666/8888999901',
+    );
+
+    // Create BANNER ad unit mapped to gameplay_banner -> hard-locked OFF in config draft
+    const bannerRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/publisher/admob/ad-units',
+      headers: { cookie: authCookies, 'x-csrf-token': authedCsrf },
+      payload: {
+        adMobAccountId,
+        adMobAppId,
+        gameId,
+        displayName: 'Gameplay Banner Policy Check',
+        adFormat: 'BANNER',
+        adTypes: ['RICH_MEDIA'],
+        placementKey: 'gameplay_banner',
+      },
+    });
+    expect(bannerRes.statusCode).toBe(201);
+    const bannerUnitId = bannerRes.json().adUnit.id as string;
+    const latestDraftId = bannerRes.json().configDraft.id as string;
+    const bannerDraftPayload = bannerRes.json().configDraft.payloadJson as {
+      placements: Record<string, { enabled: boolean; gameplayBannerLocked: boolean }>;
+    };
+    expect(bannerDraftPayload.placements.gameplay_banner?.enabled).toBe(false);
+    expect(bannerDraftPayload.placements.gameplay_banner?.gameplayBannerLocked).toBe(true);
+
+    // Attempting to map a BANNER unit onto REWARDED placement fails with 409 FORMAT_MISMATCH
+    const mismatchRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/publisher/admob/ad-units/${bannerUnitId}/map-placement`,
+      headers: { cookie: authCookies, 'x-csrf-token': authedCsrf },
+      payload: {
+        gameId,
+        placementKey: 'reward_double_coins',
+      },
+    });
+    expect(mismatchRes.statusCode).toBe(409);
+    expect(mismatchRes.json().code).toBe('FORMAT_MISMATCH');
+
+    // Publish validation preview passes & runtimeVerification starts NOT_VERIFIED
+    const previewRes = await app.inject({
+      method: 'GET',
+      url: `/api/v1/publisher/remote-config/games/${gameId}/publish-preview`,
+      headers: { cookie: authCookies },
+    });
+    expect(previewRes.statusCode).toBe(200);
+    expect(previewRes.json().canPublish).toBe(true);
+    expect(previewRes.json().checks.gameplayBannerLockedOff).toBe(true);
+    expect(previewRes.json().runtimeVerification).toBe('NOT_VERIFIED');
+
+    // Tampered gameplay_banner.enabled=true draft MUST be blocked from publishing
+    const meRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/auth/me',
+      headers: { cookie: authCookies },
+    });
+    expect(meRes.statusCode).toBe(200);
+    const adminUserId = meRes.json().user.id as string;
+
+    const tamperedDraft = await prisma.remoteConfigVersion.create({
+      data: {
+        gameId,
+        versionNumber: 999n,
+        status: 'DRAFT',
+        payloadSha256: 'tamperedhash0000000000000000000000000000000000000000000000000000',
+        payloadJson: {
+          schemaVersion: 1,
+          placements: {
+            gameplay_banner: { format: 'BANNER', enabled: true, gameplayBannerLocked: true },
+          },
+        },
+        createdByUserId: adminUserId,
+      },
+    });
+    const blockedPublishRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/publisher/remote-config/versions/${tamperedDraft.id}/publish`,
+      headers: { cookie: authCookies, 'x-csrf-token': authedCsrf },
+      payload: { ttlHours: 720, emergencyBypassApproval: true },
+    });
+    expect(blockedPublishRes.statusCode).toBe(409);
+    expect(blockedPublishRes.json().code).toBe('GAMEPLAY_BANNER_LOCK_VIOLATION');
+    await prisma.remoteConfigVersion.delete({ where: { id: tamperedDraft.id } });
+
+    // Publish genuine draft -> Unity SDK endpoints (/config + /bootstrap) return signed Android/iOS config
+    const publishRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/publisher/remote-config/versions/${latestDraftId}/publish`,
+      headers: { cookie: authCookies, 'x-csrf-token': authedCsrf },
+      payload: {
+        ttlHours: 720,
+        emergencyBypassApproval: true,
+        notes: 'Integration test E2E publish',
+      },
+    });
+    expect(publishRes.statusCode).toBe(200);
+    const publishedVersion = String(publishRes.json().versionNumber);
+
+    const sdkConfigRes = await app.inject({
+      method: 'GET',
+      url: `/api/v1/sdk/games/${testGameKey}/config`,
+      headers: { 'x-ess-sdk-key': sdkApiKey },
+    });
+    expect(sdkConfigRes.statusCode).toBe(200);
+
+    const bootstrapRes = await app.inject({
+      method: 'GET',
+      url: `/api/v1/sdk/games/${testGameKey}/bootstrap`,
+      headers: { 'x-ess-sdk-key': sdkApiKey },
+    });
+    expect(bootstrapRes.statusCode).toBe(200);
+    const bootstrapBody = bootstrapRes.json() as {
+      signatureEd25519: string;
+      payload: {
+        placements: Record<
+          string,
+          { androidAdUnitId: string | null; iosAdUnitId: string | null; enabled: boolean }
+        >;
+      };
+    };
+    expect(bootstrapBody.signatureEd25519).toBeTruthy();
+    expect(bootstrapBody.payload.placements.reward_double_coins?.androidAdUnitId).toBe(
+      'ca-app-pub-9999888877776666/8888999900',
+    );
+    expect(bootstrapBody.payload.placements.reward_double_coins?.iosAdUnitId).toBe(
+      'ca-app-pub-9999888877776666/8888999901',
+    );
+    expect(bootstrapBody.payload.placements.gameplay_banner?.enabled).toBe(false);
+
+    // Before Unity ACK, runtimeVerification must stay NOT_VERIFIED
+    const preAckDetail = await app.inject({
+      method: 'GET',
+      url: `/api/v1/publisher/admob/ad-units/${androidUnitId}`,
+      headers: { cookie: authCookies },
+    });
+    expect(preAckDetail.statusCode).toBe(200);
+    expect(preAckDetail.json().mappingStatus).toBe('MAPPED');
+    expect(preAckDetail.json().configStatus).toBe('PUBLISHED');
+    expect(preAckDetail.json().runtimeVerification).toBe('NOT_VERIFIED');
+
+    // Unity SDK sends APPLIED acknowledgement -> runtimeVerification becomes VERIFIED
+    const ackRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/sdk/games/${testGameKey}/config/ack`,
+      headers: { 'x-ess-sdk-key': sdkApiKey },
+      payload: {
+        deviceIdHash: 'unity-test-device-hash-01',
+        appVersion: '1.0.0',
+        platform: 'ANDROID',
+        configVersion: publishedVersion,
+        status: 'APPLIED',
+      },
+    });
+    expect(ackRes.statusCode).toBe(200);
+
+    const postAckDetail = await app.inject({
+      method: 'GET',
+      url: `/api/v1/publisher/admob/ad-units/${androidUnitId}`,
+      headers: { cookie: authCookies },
+    });
+    expect(postAckDetail.statusCode).toBe(200);
+    expect(postAckDetail.json().runtimeVerification).toBe('VERIFIED');
+
+    // Verify audit logs recorded unit creation + publication
+    const audits = await prisma.auditLog.findMany({
+      where: { gameId },
+      select: { action: true, status: true },
+    });
+    expect(audits.some((a) => a.action === 'ADMOB_AD_UNIT_CREATED' && a.status === 'SUCCESS')).toBe(
+      true,
+    );
+    expect(
+      audits.some((a) => a.action === 'REMOTE_CONFIG_PUBLISHED' && a.status === 'SUCCESS'),
+    ).toBe(true);
 
     // 6. Test 403 limited-access handling creates NO fake unit
     mode = 'LIMITED_403';
@@ -388,7 +630,7 @@ describe('Phase 2 AdMob & Google OAuth Integration', () => {
       headers: { cookie: authCookies },
     });
     expect(inventoryRes.statusCode).toBe(200);
-    expect(inventoryRes.json().items).toHaveLength(1);
+    expect(inventoryRes.json().items).toHaveLength(3);
     expect(inventoryRes.json().items[0].googleCapabilities.canRenameRemotely).toBe(false);
 
     // 7. Disconnect revokes token cleanly

@@ -9,6 +9,7 @@ import type { AppEnv } from './config/env.js';
 import { buildLoggerOptions } from './config/logger.js';
 import { checkRedisHealth } from './config/redis.js';
 import { AuthService } from './core/auth/auth.service.js';
+import { MfaService } from './core/auth/mfa.service.js';
 import { buildAuthGuards } from './core/auth/auth.middleware.js';
 import { RateLimitService } from './core/auth/rate-limiter.service.js';
 import { registerAuthRoutes } from './core/auth/auth.routes.js';
@@ -30,10 +31,24 @@ import { registerSdkPublisherRoutes } from './publisher/remote-config/sdk.routes
 import { AdMobSsvService } from './publisher/rewards/ssv.service.js';
 import { AdMobReportingClient, Ga4AnalyticsClient } from './publisher/analytics/analytics-clients.js';
 import { AnalyticsService } from './publisher/analytics/analytics.service.js';
+import { ScheduledReportsService } from './publisher/analytics/scheduled-reports.service.js';
 import { registerAnalyticsRoutes } from './publisher/analytics/analytics.routes.js';
 import { GooglePlayApiClient } from './publisher/google-play/play-api.client.js';
 import { GooglePlayService } from './publisher/google-play/play.service.js';
+import { AabGatesService } from './publisher/google-play/aab-gates.service.js';
 import { registerPlayRoutes } from './publisher/google-play/play.routes.js';
+import { LiveOpsService } from './publisher/live-ops/live-ops.service.js';
+import { registerLiveOpsRoutes } from './publisher/live-ops/live-ops.routes.js';
+import { PlayersService } from './publisher/players/players.service.js';
+import { registerPlayersRoutes } from './publisher/players/players.routes.js';
+import { SafetyService } from './publisher/safety/safety.service.js';
+import { registerSafetyRoutes } from './publisher/safety/safety.routes.js';
+import { UnityAdsApiClient } from './publisher/unity-ads/unity-ads-api.client.js';
+import { UnityAdsService } from './publisher/unity-ads/unity-ads.service.js';
+import { registerUnityAdsRoutes } from './publisher/unity-ads/unity-ads.routes.js';
+import { AlertsService } from './publisher/alerts/alerts.service.js';
+import { registerAlertsRoutes } from './publisher/alerts/alerts.routes.js';
+import { BackgroundSchedulerService } from './publisher/scheduler/background-scheduler.service.js';
 
 export interface BuildAppDeps {
   prisma: PrismaClient;
@@ -121,6 +136,7 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
   });
 
   const authService = new AuthService(prisma, env);
+  const mfaService = new MfaService(prisma, env);
   const rateLimiter = new RateLimitService(redis, env.NODE_ENV === 'test');
   const guards = buildAuthGuards(prisma, env, authService);
   const gamesService = new CoreGamesService(prisma);
@@ -130,30 +146,69 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
   const adControlsService = new AdControlsService(prisma);
   const remoteConfigService = new RemoteConfigService(prisma, env);
   const ssvService = new AdMobSsvService(prisma, redis, deps.fetchFn);
+  const unityAdsService = new UnityAdsService(
+    prisma,
+    env,
+    new UnityAdsApiClient(deps.fetchFn),
+  );
   const analyticsService = new AnalyticsService(
     prisma,
     oauthService,
     new AdMobReportingClient(deps.fetchFn),
     new Ga4AnalyticsClient(deps.fetchFn),
+    unityAdsService,
   );
+  const scheduledReportsService = new ScheduledReportsService(prisma, analyticsService);
   const playService = new GooglePlayService(
     prisma,
     oauthService,
     new GooglePlayApiClient(deps.fetchFn),
   );
+  const aabGatesService = new AabGatesService(prisma);
+  const liveOpsService = new LiveOpsService(prisma);
+  const playersService = new PlayersService(prisma);
+  const safetyService = new SafetyService(prisma);
+  const alertsService = new AlertsService(prisma);
+  const scheduler = new BackgroundSchedulerService({
+    prisma,
+    redis,
+    env,
+    adMobService,
+    analyticsService,
+    playService,
+    alertsService,
+    scheduledReportsService,
+    logger: app.log,
+  });
 
-  await registerAuthRoutes(app, { env, authService, rateLimiter, guards });
+  await registerAuthRoutes(app, { env, authService, mfaService, rateLimiter, guards });
   await registerCoreGamesRoutes(app, { gamesService, guards });
-  await registerPublisherOverviewRoutes(app, { prisma, redis, guards });
-  await registerPublisherGamesRoutes(app, { gamesService, guards });
+  await registerPublisherOverviewRoutes(app, { prisma, redis, guards, scheduler });
+  await registerPublisherGamesRoutes(app, { prisma, gamesService, guards });
   await registerPublisherAdminRoutes(app, { prisma, guards });
   await registerGoogleAuthRoutes(app, { env, oauthService, adMobService, guards });
   await registerAdMobRoutes(app, { prisma, adMobService, guards });
   await registerAdControlsRoutes(app, { adControlsService, guards });
   await registerRemoteConfigRoutes(app, { remoteConfigService, guards });
-  await registerSdkPublisherRoutes(app, { remoteConfigService, ssvService });
-  await registerAnalyticsRoutes(app, { analyticsService, guards });
-  await registerPlayRoutes(app, { playService, guards });
+  await registerSdkPublisherRoutes(app, {
+    remoteConfigService,
+    ssvService,
+    liveOpsService,
+    playersService,
+    safetyService,
+  });
+  await registerAnalyticsRoutes(app, { analyticsService, scheduledReportsService, guards });
+  await registerPlayRoutes(app, { playService, aabGatesService, guards });
+  await registerLiveOpsRoutes(app, { liveOpsService, guards });
+  await registerPlayersRoutes(app, { playersService, guards });
+  await registerSafetyRoutes(app, { safetyService, guards });
+  await registerUnityAdsRoutes(app, { unityAdsService, guards });
+  await registerAlertsRoutes(app, { alertsService, guards });
+
+  scheduler.start();
+  app.addHook('onClose', async () => {
+    scheduler.stop();
+  });
 
   return app;
 }
